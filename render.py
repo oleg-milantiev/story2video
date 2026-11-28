@@ -15,9 +15,9 @@ from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 
-IMAGE_SCRIPT = SCRIPT_DIR / "comfy.image.py"
-UPLOAD_SCRIPT = SCRIPT_DIR / "comfy.upload.py"
-VIDEO_SCRIPT = SCRIPT_DIR / "comfy.video.py"
+IMAGE_SCRIPT = SCRIPT_DIR / "comfy/comfy.image.py"
+UPLOAD_SCRIPT = SCRIPT_DIR / "comfy/comfy.upload.py"
+VIDEO_SCRIPT = SCRIPT_DIR / "comfy/comfy.video.py"
 
 # Имена файлов:
 # {basename}-{num}-prompt-image.md
