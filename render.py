@@ -314,10 +314,14 @@ def _draft(folder: Path, basename: str):
     final_mp4.rename(output_mp4)
     print(f"  -> {output_mp4.name}")
 
+    # --- Замеряем реальную длину draft.mp4 ---
+    draft_info = _probe(output_mp4)
+    video_duration = draft_info.duration
+
     # --- Создаём FCPXML ---
     fcpxml = folder / f"{basename}.fcpxml"
     fcpxml.write_text(
-        _make_fcpxml(mp4_files, segment_durations, segment_starts, mp3_path, basename),
+        _make_fcpxml(mp4_files, segment_durations, segment_starts, mp3_path, basename, video_duration),
         encoding="utf-8",
         newline="\n",
     )
@@ -444,7 +448,7 @@ def xml_escape(value):
     return html.escape(value, quote=True)
 
 
-def _make_fcpxml(mp4_files: list[Path], durations: list[float], starts: list[float], mp3_path: Path, name: str) -> str:
+def _make_fcpxml(mp4_files: list[Path], durations: list[float], starts: list[float], mp3_path: Path, name: str, video_duration: Fraction) -> str:
     """Генерирует FCPXML 1.9 из списка файлов, длительностей, смещений и MP3."""
 
     # FPS берём из первого файла
@@ -487,7 +491,7 @@ def _make_fcpxml(mp4_files: list[Path], durations: list[float], starts: list[flo
         f'        <asset id="{mp3_ref}" '
         f'name="{xml_escape(mp3_path.name)}" '
         f'uid="{xml_escape(str(mp3_abs))}" '
-        f'duration="{mp3_dur}" '
+        f'duration="{fcpx_time(mp3_dur)}" '
         f'hasVideo="0" '
         f'hasAudio="1">'
         f'<media-rep kind="original-media" '
@@ -495,36 +499,32 @@ def _make_fcpxml(mp4_files: list[Path], durations: list[float], starts: list[flo
         f'</asset>'
     )
 
-    clips = []
-    total_duration = Fraction(0)
-
+    # Видео-клипы
+    video_clips = []
     for i, (mp4_path, dur) in enumerate(zip(mp4_files, durations), 1):
         start_on_timeline = starts[i - 1]
         dur_frac = Fraction(str(dur)).limit_denominator(1_000_000)
         offset_frac = Fraction(str(start_on_timeline)).limit_denominator(1_000_000)
 
-        clips.append(
+        video_clips.append(
             f'                        <asset-clip '
             f'name="{xml_escape(mp4_path.stem)} [{i:02d}]" '
-            f'ref="{ids[i]}" '
+            f'ref="{ids[i]}" lane="1" '
             f'offset="{fcpx_time(offset_frac)}" '
             f'start="0s" '
             f'duration="{fcpx_time(dur_frac)}" '
             f'enabled="1"/>'
         )
 
-        clip_end = offset_frac + dur_frac
-        if clip_end > total_duration:
-            total_duration = clip_end
-
-    # Аудио-клип на всю длительность
-    clips.append(
+    # Аудио-клип на длину видео (не больше MP3)
+    audio_clip_dur = min(video_duration, mp3_dur)
+    audio_clip = (
         f'                        <asset-clip '
         f'name="{xml_escape(mp3_path.stem)}" '
-        f'ref="{mp3_ref}" '
+        f'ref="{mp3_ref}" lane="-1" '
         f'offset="0s" '
         f'start="0s" '
-        f'duration="{fcpx_time(total_duration)}" '
+        f'duration="{fcpx_time(audio_clip_dur)}" '
         f'enabled="1"/>'
     )
 
@@ -544,13 +544,16 @@ def _make_fcpxml(mp4_files: list[Path], durations: list[float], starts: list[flo
         <event name="{xml_escape(name)}">
             <project name="{xml_escape(name)}">
                 <sequence format="r-format"
-                          duration="{fcpx_time(total_duration)}"
+                          duration="{fcpx_time(video_duration)}"
                           tcStart="0s"
                           tcFormat="NDF"
                           audioLayout="stereo"
                           audioRate="48k">
                     <spine>
-{chr(10).join(clips)}
+                        <gap name="Timeline" offset="0s" duration="{fcpx_time(video_duration)}">
+{chr(10).join(video_clips)}
+                            {audio_clip}
+                        </gap>
                     </spine>
                 </sequence>
             </project>
