@@ -100,10 +100,11 @@ def _draft(folder: Path, basename: str):
     Звук накладывается один раз в конце.
     """
 
-    # --- Находим все MP4 фрагменты (исключая draft) ---
+    # --- Находим все MP4 фрагменты (исключая draft и video) ---
     mp4_files = sorted(
         p for p in folder.glob(f"{basename}-*.mp4")
         if not p.name.endswith("-draft.mp4")
+        and "-video.mp4" not in p.name
     )
 
     if not mp4_files:
@@ -131,66 +132,83 @@ def _draft(folder: Path, basename: str):
     height = first_info.height - first_info.height % 2
     fps = first_info.fps
 
-    # --- Извлекаем видео из каждого фрагмента (без звука) ---
-    video_segments = []
-    segment_durations = []
-    segment_starts = []
+    # --- Собираем start/end из всех MD файлов ---
+    def to_seconds(timestamp):
+        h, m, rest = timestamp.split(":")
+        s, ms = rest.split(".")
+        return int(h) * 3600 + int(m) * 60 + int(s) + int(ms) / 1000
 
-    for i, mp4_path in enumerate(mp4_files, 1):
-        # Ищем соответствующий MD-файл
-        stem = mp4_path.stem  # basename-N
+    md_times = []  # [(start, end), ...]
+    for i, mp4_path in enumerate(mp4_files):
+        stem = mp4_path.stem
         md_candidates = [
             p for p in folder.glob("*.md")
             if p.name.startswith(stem + "-") and "prompt-video" in p.name
         ]
-
         if not md_candidates:
-            raise RuntimeError(
-                f"Не найден MD для {mp4_path.name}"
-            )
+            raise RuntimeError(f"Не найден MD для {mp4_path.name}")
 
-        md_path = md_candidates[0]
-        content = md_path.read_text(encoding="utf-8")
-
-        # Извлекаем тайминг [HH:MM:SS.mmm - HH:MM:SS.mmm | N sec]
+        content = md_candidates[0].read_text(encoding="utf-8")
         timing = re.search(
             r"\[(\d{2}:\d{2}:\d{2}\.\d{3})\s*-\s*"
-            r"(\d{2}:\d{2}:\d{2}\.\d{3})\s*\|\s*"
-            r"(\d+(?:\.\d+)?)\s*sec\]",
+            r"(\d{2}:\d{2}:\d{2}\.\d{3})\s*\|\s*",
             content,
         )
-
         if not timing:
-            raise ValueError(f"Не найден тайминг в {md_path.name}")
+            raise ValueError(f"Не найден тайминг в {md_candidates[0].name}")
 
-        start_ts, end_ts, duration_text = timing.groups()
-        duration = float(duration_text)
+        start_ts, end_ts = timing.groups()
+        md_times.append((to_seconds(start_ts), to_seconds(end_ts)))
 
-        def to_seconds(timestamp):
-            h, m, rest = timestamp.split(":")
-            s, ms = rest.split(".")
-            return (
-                int(h) * 3600
-                + int(m) * 60
-                + int(s)
-                + int(ms) / 1000
-            )
+    # --- Пробиваем MP3 для определения конца таймлайна ---
+    mp3_dur, _ = _probe_audio(mp3_path)
+    mp3_duration = float(mp3_dur)
 
-        start_on_timeline = to_seconds(start_ts)
-        duration_on_timeline = float(duration_text)
+    # --- Вычисляем точки разрыва и длительности ---
+    num_segments = len(mp4_files)
+    padding_frames = 2  # кадры запаса
+    padding_dur = padding_frames / fps  # длительность запаса в секундах
+
+    # Сначала собираем все end_points
+    end_points = []
+    for i in range(num_segments):
+        md_start, md_end = md_times[i]
+        if i < num_segments - 1:
+            next_md_start = md_times[i + 1][0]
+            end_point = (md_end + next_md_start) / 2.0
+        else:
+            end_point = mp3_duration
+        end_points.append(end_point)
+
+    # Теперь вычисляем starts кумулятивно и durations
+    segment_starts = []
+    segment_durations = []
+    cumulative = 0.0
+
+    for i in range(num_segments):
+        segment_starts.append(cumulative)
+        dur_on_timeline = end_points[i] - cumulative + padding_dur
+        segment_durations.append(dur_on_timeline)
+        cumulative += dur_on_timeline
+
+    # --- Извлекаем видео из каждого фрагмента (без звука) ---
+    video_segments = []
+
+    for i, mp4_path in enumerate(mp4_files):
+        file_duration = float(media_info[mp4_path].duration)
+        dur_on_timeline = segment_durations[i]
 
         # Берём видео с 0 секунд исходного файла
         # duration — сколько взять из файла (не больше чем есть)
-        file_duration = float(media_info[mp4_path].duration)
-        video_duration = min(duration_on_timeline, file_duration)
+        video_duration = min(dur_on_timeline, file_duration)
 
-        if video_duration < duration_on_timeline:
+        if video_duration < dur_on_timeline:
             print(
                 f"  [коррекция] {mp4_path.name}: "
-                f"файл {file_duration:.3f}s < тайминг {duration_on_timeline:.3f}s"
+                f"файл {file_duration:.3f}s < тайминг {dur_on_timeline:.3f}s"
             )
 
-        out = folder / f"{basename}-{i:03d}-video.mp4"
+        out = folder / f"{basename}-{i+1:03d}-video.mp4"
 
         # Только видео, без звука. Берём с 0 секунд файла.
         cmd = [
@@ -209,8 +227,7 @@ def _draft(folder: Path, basename: str):
         subprocess.run(cmd, check=True, capture_output=True, text=True)
 
         video_segments.append(out)
-        segment_durations.append(duration_on_timeline)
-        segment_starts.append(start_on_timeline)
+        segment_durations.append(dur_on_timeline)
 
     # --- Добавляем padding перед сегментами для учёта offset ---
     padded_segments = []
@@ -609,7 +626,6 @@ def run_image(folder: Path, basename: str, fragments: dict):
 
     print(f"\nAll images generated: {len(fragments)}")
 
-
 def run_video(folder: Path, basename: str, fragments: dict):
     """Генерирует видео для всех фрагментов."""
 
@@ -618,52 +634,68 @@ def run_video(folder: Path, basename: str, fragments: dict):
             f"Не найден скрипт генерации видео: {VIDEO_SCRIPT}"
         )
 
+    # --- Собираем start/end из всех MD файлов ---
+    def to_seconds(timestamp):
+        h, m, rest = timestamp.split(":")
+        s, ms = rest.split(".")
+        return int(h) * 3600 + int(m) * 60 + int(s) + int(ms) / 1000
+
+    md_times = []
+    numbers = sorted(fragments)
+    for number in numbers:
+        md_path = fragments[number]
+        content = md_path.read_text(encoding="utf-8")
+        timing = re.search(
+            r"\[(\d{2}:\d{2}:\d{2}\.\d{3})\s*-\s*"
+            r"(\d{2}:\d{2}:\d{2}\.\d{3})\s*\|\s*",
+            content,
+        )
+        if not timing:
+            raise ValueError(f"Не найден тайминг в {md_path.name}")
+
+        start_ts, end_ts = timing.groups()
+        md_times.append((to_seconds(start_ts), to_seconds(end_ts)))
+
+    # --- Пробиваем MP3 для определения конца таймлайна ---
+    mp3_path = folder / f"{basename}.mp3"
+    if not mp3_path.is_file():
+        raise RuntimeError(f"Не найден файл: {mp3_path}")
+    mp3_dur, _ = _probe_audio(mp3_path)
+    mp3_duration = float(mp3_dur)
+
+    # --- Вычисляем точки разрыва и длительности ---
+    num_segments = len(numbers)
+    padding_frames = 2
+    fps = 25
+    padding_dur = padding_frames / fps
+
+    end_points = []
+    for i in range(num_segments):
+        md_start, md_end = md_times[i]
+        if i < num_segments - 1:
+            next_md_start = md_times[i + 1][0]
+            end_point = (md_end + next_md_start) / 2.0
+        else:
+            end_point = mp3_duration
+        end_points.append(end_point)
+
+    segment_starts = []
+    segment_durations = []
+    cumulative = 0.0
+    for i in range(num_segments):
+        segment_starts.append(cumulative)
+        dur_on_timeline = end_points[i] - cumulative + padding_dur
+        segment_durations.append(dur_on_timeline)
+        cumulative += dur_on_timeline
+
     print(f"\nGenerating videos: {basename}")
     print(f"Fragments: {len(fragments)}\n")
 
-    for number in sorted(fragments):
+    for idx, number in enumerate(numbers):
         md_path = fragments[number]
         image_name = f"{basename}-{number:03d}.png"
 
-        content = md_path.read_text(encoding="utf-8")
-
-        # Извлекаем длительность из временного диапазона.
-        timing = re.search(
-            r"\[(\d{2}:\d{2}:\d{2}\.\d{3})\s*-\s*"
-            r"(\d{2}:\d{2}:\d{2}\.\d{3})\s*\|\s*"
-            r"(\d+(?:\.\d+)?)\s*sec\]",
-            content,
-        )
-
-        if not timing:
-            raise ValueError(
-                f"Не найден тайминг в {md_path.name}"
-            )
-
-        start, end, duration_text = timing.groups()
-
-        duration = float(duration_text)
-
-        # Проверяем соответствие указанной длительности
-        # реальной разнице временных меток.
-        def to_seconds(timestamp):
-            h, m, rest = timestamp.split(":")
-            s, ms = rest.split(".")
-            return (
-                int(h) * 3600
-                + int(m) * 60
-                + int(s)
-                + int(ms) / 1000
-            )
-
-        actual_duration = to_seconds(end) - to_seconds(start)
-
-        if abs(actual_duration - duration) > 0.002:
-            raise ValueError(
-                f"Несовпадение длительности в {md_path.name}: "
-                f"{duration} vs {actual_duration:.3f}"
-            )
-
+        duration = segment_durations[idx]
         prompt = read_prompt(md_path, "video")
 
         print(
@@ -684,6 +716,7 @@ def run_video(folder: Path, basename: str, fragments: dict):
         )
 
     print(f"\nAll videos generated: {len(fragments)}")
+
 
 
 def main():
