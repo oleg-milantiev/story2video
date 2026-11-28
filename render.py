@@ -2,9 +2,14 @@
 #!/usr/bin/env python3
 
 import argparse
+import html
+import json
 import re
 import subprocess
 import sys
+import tempfile
+from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 
 
@@ -85,6 +90,418 @@ def discover_fragments(folder: Path, mode: str):
 
     basename = next(iter(fragments))
     return basename, fragments[basename]
+
+
+def _draft(folder: Path, basename: str):
+    """Создаёт {basename}-draft.mp4 и {basename}.fcpxml из фрагментов.
+
+    Берёт {basename}.mp3 как звук таймлайна.
+    Кладёт видео из {basename}-{N}.mp4 по таймингам из MD-файлов.
+    Звук накладывается один раз в конце.
+    """
+
+    # --- Находим все MP4 фрагменты (исключая draft) ---
+    mp4_files = sorted(
+        p for p in folder.glob(f"{basename}-*.mp4")
+        if not p.name.endswith("-draft.mp4")
+    )
+
+    if not mp4_files:
+        raise RuntimeError(
+            f"Не найдены MP4-фрагменты: {basename}-*.mp4"
+        )
+
+    # --- Проверяем наличие базового MP3 ---
+    mp3_path = folder / f"{basename}.mp3"
+    if not mp3_path.is_file():
+        raise RuntimeError(f"Не найден файл: {mp3_path}")
+
+    # --- Пробиваем оригинальные файлы через ffprobe ---
+    media_info = {}
+    for mp4_path in mp4_files:
+        info = _probe(mp4_path)
+        media_info[mp4_path] = info
+        print(f"  probe: {mp4_path.name} "
+              f"{info.width}x{info.height} {info.fps} {float(info.duration):.3f}s")
+
+    # --- Первый фрагмент даёт параметры видео ---
+    first_mp4 = mp4_files[0]
+    first_info = media_info[first_mp4]
+    width = first_info.width - first_info.width % 2
+    height = first_info.height - first_info.height % 2
+    fps = first_info.fps
+
+    # --- Извлекаем видео из каждого фрагмента (без звука) ---
+    video_segments = []
+    segment_durations = []
+    segment_starts = []
+
+    for i, mp4_path in enumerate(mp4_files, 1):
+        # Ищем соответствующий MD-файл
+        stem = mp4_path.stem  # basename-N
+        md_candidates = [
+            p for p in folder.glob("*.md")
+            if p.name.startswith(stem + "-") and "prompt-video" in p.name
+        ]
+
+        if not md_candidates:
+            raise RuntimeError(
+                f"Не найден MD для {mp4_path.name}"
+            )
+
+        md_path = md_candidates[0]
+        content = md_path.read_text(encoding="utf-8")
+
+        # Извлекаем тайминг [HH:MM:SS.mmm - HH:MM:SS.mmm | N sec]
+        timing = re.search(
+            r"\[(\d{2}:\d{2}:\d{2}\.\d{3})\s*-\s*"
+            r"(\d{2}:\d{2}:\d{2}\.\d{3})\s*\|\s*"
+            r"(\d+(?:\.\d+)?)\s*sec\]",
+            content,
+        )
+
+        if not timing:
+            raise ValueError(f"Не найден тайминг в {md_path.name}")
+
+        start_ts, end_ts, duration_text = timing.groups()
+        duration = float(duration_text)
+
+        def to_seconds(timestamp):
+            h, m, rest = timestamp.split(":")
+            s, ms = rest.split(".")
+            return (
+                int(h) * 3600
+                + int(m) * 60
+                + int(s)
+                + int(ms) / 1000
+            )
+
+        start_on_timeline = to_seconds(start_ts)
+        duration_on_timeline = float(duration_text)
+
+        # Берём видео с 0 секунд исходного файла
+        # duration — сколько взять из файла (не больше чем есть)
+        file_duration = float(media_info[mp4_path].duration)
+        video_duration = min(duration_on_timeline, file_duration)
+
+        if video_duration < duration_on_timeline:
+            print(
+                f"  [коррекция] {mp4_path.name}: "
+                f"файл {file_duration:.3f}s < тайминг {duration_on_timeline:.3f}s"
+            )
+
+        out = folder / f"{basename}-{i:03d}-video.mp4"
+
+        # Только видео, без звука. Берём с 0 секунд файла.
+        cmd = [
+            "ffmpeg",
+            "-hide_banner", "-loglevel", "warning", "-y",
+            "-i", str(mp4_path),
+            "-t", str(video_duration),
+            "-an",
+            "-c:v", "libx264",
+            "-preset", "medium",
+            "-crf", "18",
+            str(out),
+        ]
+
+        print(f"  [{i}/{len(mp4_files)}] {mp4_path.name} (video)")
+        subprocess.run(cmd, check=True, capture_output=True, text=True)
+
+        video_segments.append(out)
+        segment_durations.append(duration_on_timeline)
+        segment_starts.append(start_on_timeline)
+
+    # --- Добавляем padding перед сегментами для учёта offset ---
+    padded_segments = []
+    cumulative = Fraction(0)  # позиция в склейке после предыдущего сегмента
+
+    for i, (seg_path, dur) in enumerate(zip(video_segments, segment_durations)):
+        start_frac = Fraction(str(segment_starts[i])).limit_denominator(1_000_000)
+        seg_dur_frac = Fraction(str(dur)).limit_denominator(1_000_000)
+
+        # Фактическая длина видеофайла (не duration на timeline!)
+        seg_info = _probe(seg_path)
+        actual_video_dur = float(seg_info.duration)
+
+        pad_dur = float(start_frac - cumulative)
+
+        if pad_dur > 0.01:
+            # Добавляем чёрный экран в начало сегмента
+            padded = folder / f"{basename}-{i+1:03d}-padded.mp4"
+            cmd = [
+                "ffmpeg", "-hide_banner", "-loglevel", "warning", "-y",
+                "-f", "lavfi", "-i", f"color=c=black:s={width}x{height}:r=25:d={pad_dur}",
+                "-i", str(seg_path),
+                "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0[v]",
+                "-map", "[v]", "-c:v", "libx264", "-preset", "medium", "-crf", "18",
+                str(padded),
+            ]
+            print(f"  [{i+1}/{len(mp4_files)}] padding {pad_dur:.3f}s")
+            subprocess.run(cmd, check=True, capture_output=True, text=True)
+            padded_segments.append(padded)
+            # Фактическая длина = padding + видео
+            cumulative = start_frac + Fraction(str(actual_video_dur)).limit_denominator(1_000_000)
+        else:
+            padded_segments.append(seg_path)
+            cumulative += Fraction(str(actual_video_dur)).limit_denominator(1_000_000)
+
+    # --- Конкатенация видеосегментов с padding ---
+    concat_file = folder / f"{basename}-concat.txt"
+    concat_file.write_text(
+        "".join(f"file '{p.resolve().as_posix()}'\n" for p in padded_segments),
+        encoding="utf-8",
+    )
+
+    output_mp4 = folder / f"{basename}-draft.mp4"
+
+    print(f"\nСклейка видео: {output_mp4.name}")
+
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-hide_banner", "-loglevel", "warning", "-y",
+            "-f", "concat",
+            "-safe", "0",
+            "-i", str(concat_file),
+            "-c:v", "libx264",
+            "-preset", "medium",
+            "-crf", "18",
+            "-movflags", "+faststart",
+            str(output_mp4),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    concat_file.unlink(missing_ok=True)
+    print(f"  Готово: {output_mp4.name}")
+
+    # --- Удаляем промежуточные файлы ---
+    for seg in video_segments:
+        seg.unlink(missing_ok=True)
+    for seg in padded_segments:
+        if seg not in video_segments:
+            seg.unlink(missing_ok=True)
+
+    # --- Добавляем звук из MP3 ---
+    print(f"\nДобавление аудио: {mp3_path.name}")
+
+    final_mp4 = folder / f"{basename}-final.mp4"
+
+    cmd = [
+        "ffmpeg",
+        "-hide_banner", "-loglevel", "warning", "-y",
+        "-i", str(output_mp4),
+        "-i", str(mp3_path),
+        "-c:v", "copy",
+        "-c:a", "aac",
+        "-b:a", "192k",
+        "-ar", "48000",
+        "-ac", "2",
+        "-map", "0:v:0",
+        "-map", "1:a:0",
+        "-movflags", "+faststart",
+        str(final_mp4),
+    ]
+
+    subprocess.run(cmd, check=True, capture_output=True, text=True)
+    print(f"  Готово: {final_mp4.name}")
+
+    # Переименовываем в финальный
+    output_mp4.unlink(missing_ok=True)
+    final_mp4.rename(output_mp4)
+    print(f"  -> {output_mp4.name}")
+
+    # --- Создаём FCPXML ---
+    fcpxml = folder / f"{basename}.fcpxml"
+    fcpxml.write_text(
+        _make_fcpxml(mp4_files, segment_durations, segment_starts, basename),
+        encoding="utf-8",
+        newline="\n",
+    )
+    print(f"  Готово: {fcpxml.name}")
+
+    # --- Выводим монтажный лист ---
+    offset = Fraction(0)
+    print("\n=== МОНТАЖНЫЙ ЛИСТ ===")
+
+    for i, (mp4_path, dur) in enumerate(zip(mp4_files, segment_durations), 1):
+        end = offset + Fraction(str(dur)).limit_denominator(1_000_000)
+        file_dur = float(media_info[mp4_path].duration)
+        print(
+            f"{i:02d}. timeline "
+            f"{float(offset):.3f}–{float(end):.3f}s | "
+            f"source {basename}-{i:03d}.mp4 0-{file_dur:.3f}s"
+        )
+        offset = end
+
+    print(f"\nDraft длительность: {float(offset):.3f} с")
+    print(f"Draft: {output_mp4}")
+    print(f"FCPXML: {fcpxml}")
+
+
+def _probe(path: Path):
+    """Возвращает информацию о видеофайле через ffprobe."""
+    result = subprocess.run(
+        [
+            "ffprobe",
+            "-v", "error",
+            "-show_entries",
+            "stream=codec_type,avg_frame_rate,r_frame_rate,width,height:"
+            "format=duration",
+            "-of", "json",
+            str(path),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    data = json.loads(result.stdout)
+    streams = data.get("streams") or []
+
+    video = next(
+        (s for s in streams if s.get("codec_type") == "video"),
+        None,
+    )
+
+    if video is None:
+        raise RuntimeError(f"Нет видеопотока: {path}")
+
+    duration_raw = (data.get("format") or {}).get("duration")
+
+    if duration_raw in (None, "N/A"):
+        raise RuntimeError(f"Не определена длительность: {path}")
+
+    fps_raw = video.get("avg_frame_rate") or video.get("r_frame_rate")
+
+    try:
+        fps = Fraction(fps_raw)
+    except (ValueError, TypeError, ZeroDivisionError) as exc:
+        raise RuntimeError(
+            f"Некорректный FPS {fps_raw!r}: {path}"
+        ) from exc
+
+    width = int(video.get("width") or 0)
+    height = int(video.get("height") or 0)
+
+    if fps <= 0 or width <= 0 or height <= 0:
+        raise RuntimeError(f"Некорректные параметры видео: {path}")
+
+    @dataclass
+    class MediaInfo:
+        duration: Fraction
+        fps: Fraction
+        width: int
+        height: int
+
+    return MediaInfo(
+        duration=as_fraction(duration_raw),
+        fps=fps,
+        width=width,
+        height=height,
+    )
+
+
+def as_fraction(value):
+    return Fraction(str(value)).limit_denominator(1_000_000)
+
+
+def fcpx_time(value):
+    if value.denominator == 1:
+        return f"{value.numerator}s"
+    return f"{value.numerator}/{value.denominator}s"
+
+
+def xml_escape(value):
+    return html.escape(value, quote=True)
+
+
+def _make_fcpxml(mp4_files: list[Path], durations: list[float], starts: list[float], name: str) -> str:
+    """Генерирует FCPXML 1.9 из списка файлов, длительностей и смещений."""
+
+    # FPS берём из первого файла
+    first_mp4 = mp4_files[0]
+    first_info = _probe(first_mp4)
+    fps = first_info.fps
+    width = first_info.width - first_info.width % 2
+    height = first_info.height - first_info.height % 2
+
+    assets = []
+    ids = {}
+
+    for i, (mp4_path, dur) in enumerate(zip(mp4_files, durations), 1):
+        ref = f"r{i}"
+        abs_path = mp4_path.resolve()
+        dur_frac = Fraction(str(dur)).limit_denominator(1_000_000)
+        ids[i] = ref
+
+        assets.append(
+            f'        <asset id="{ref}" '
+            f'name="{xml_escape(mp4_path.name)}" '
+            f'uid="{xml_escape(str(abs_path))}" '
+            f'duration="{fcpx_time(dur_frac)}" '
+            f'hasVideo="1" '
+            f'hasAudio="1">'
+            f'<media-rep kind="original-media" '
+            f'src="{xml_escape(abs_path.as_uri())}"/>'
+            f'</asset>'
+        )
+
+    clips = []
+    total_duration = Fraction(0)
+
+    for i, (mp4_path, dur) in enumerate(zip(mp4_files, durations), 1):
+        start_on_timeline = starts[i - 1]
+        dur_frac = Fraction(str(dur)).limit_denominator(1_000_000)
+        offset_frac = Fraction(str(start_on_timeline)).limit_denominator(1_000_000)
+
+        clips.append(
+            f'                        <asset-clip '
+            f'name="{xml_escape(mp4_path.stem)} [{i:02d}]" '
+            f'ref="{ids[i]}" '
+            f'offset="{fcpx_time(offset_frac)}" '
+            f'start="0s" '
+            f'duration="{fcpx_time(dur_frac)}" '
+            f'enabled="1"/>'
+        )
+
+        clip_end = offset_frac + dur_frac
+        if clip_end > total_duration:
+            total_duration = clip_end
+
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE fcpxml>
+<fcpxml version="1.9">
+    <resources>
+        <format id="r-format"
+                name="FFVideoFormat{width}x{height}"
+                frameDuration="{fcpx_time(1 / fps)}"
+                width="{width}"
+                height="{height}"
+                colorSpace="1-1-1 (Rec. 709)"/>
+{chr(10).join(assets)}
+    </resources>
+    <library>
+        <event name="{xml_escape(name)}">
+            <project name="{xml_escape(name)}">
+                <sequence format="r-format"
+                          duration="{fcpx_time(total_duration)}"
+                          tcStart="0s"
+                          tcFormat="NDF"
+                          audioLayout="stereo"
+                          audioRate="48k">
+                    <spine>
+{chr(10).join(clips)}
+                    </spine>
+                </sequence>
+            </project>
+        </event>
+    </library>
+</fcpxml>
+"""
 
 
 def run_image(folder: Path, basename: str, fragments: dict):
@@ -223,10 +640,10 @@ def main():
 
     parser.add_argument(
         "mode",
-        choices=["all", "image", "video"],
+        choices=["all", "image", "video", "draft"],
         default="all",
         nargs="?",
-        help="Режим генерации: all (по умолчанию), image или video.",
+        help="Режим генерации: all (по умолчанию), image, video или draft.",
     )
 
     args = parser.parse_args()
@@ -235,6 +652,11 @@ def main():
 
     if not folder.is_dir():
         parser.error(f"Папка не найдена: {folder}")
+
+    if args.mode == "draft":
+        basename, _ = discover_fragments(folder, "image")
+        _draft(folder, basename)
+        return
 
     if args.mode == "all":
         # Image-фрагменты
@@ -249,8 +671,10 @@ def main():
         )
         run_video(folder, vid_basename, vid_fragments)
 
-        # Draft (заглушка)
-        print("\n[Draft] пропуск")
+        # Draft
+        _draft(folder, img_basename)
+
+
     else:
         basename, fragments = discover_fragments(
             folder,
