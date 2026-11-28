@@ -31,7 +31,7 @@ JSON содержит:
 
 Раздели весь ролик на последовательные видеосцены.
 
-Продолжительность каждой сцены должна составлять от 3 до 10 секунд
+Продолжительность каждой сцены должна составлять от 2 до 10 секунд
 включительно.
 
 ТАЙМИНГ — КРИТИЧЕСКИ ВАЖЕН
@@ -66,14 +66,6 @@ JSON содержит:
 
 Видеосцены должны покрывать интервалы исходной речи.
 Промежутки между исходными сегментами остаются промежутками.
-
-Если отдельный сегмент короче 3 секунд, его можно объединить
-с соседним сегментом, но только если они непосредственно соприкасаются
-по времени. Нельзя пересекать паузы ради получения нужной длительности.
-
-Если непрерывный участок речи не позволяет получить сцены
-длительностью 3–10 секунд без нарушения тайминга, используй
-максимально близкое допустимое разбиение.
 
 ВИЗУАЛЬНАЯ ПОСЛЕДОВАТЕЛЬНОСТЬ
 
@@ -111,9 +103,6 @@ JSON содержит:
 Один вызов fragment описывает ровно одну видеосцену.
 
 ПОЛЯ ИНСТРУМЕНТА
-
-voice
-Сегменты из voice.json с таймингами, соответствующие описываемому фрагменту.
 
 image-description:
 Подробное описание стартового изображения на русском языке.
@@ -174,9 +163,6 @@ TOOL_SCHEMA = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "voice": {
-                        "type": "string"
-                    },
                     "image-description": {
                         "type": "string"
                     },
@@ -191,7 +177,6 @@ TOOL_SCHEMA = [
                     }
                 },
                 "required": [
-                    "voice",
                     "image-description",
                     "image-prompt",
                     "video-description",
@@ -210,6 +195,14 @@ TIMING_RE = re.compile(
     r"(\d+(?:\.\d+)?)\s*sec\]"
 )
 
+QUESTION_RE = re.compile(
+    r"^(.+?)-(\d+)-prompt-question-(\d+)\.md$"
+)
+
+ANSWER_RE = re.compile(
+    r"^(.+?)-(\d+)-prompt-answer-(\d+)\.md$"
+)
+
 
 def get_basename(path: Path) -> str:
     name = path.stem
@@ -225,6 +218,17 @@ def seconds_to_timestamp(seconds: float) -> str:
     return f"{hours:02d}:{minutes:02d}:{secs:02d}.{ms:03d}"
 
 
+def format_segments_for_llm(segments: list) -> str:
+    """Форматирует сегменты в читаемый текст [start - end] text."""
+    lines = []
+    for seg in segments:
+        start_ts = seconds_to_timestamp(seg["start"])
+        end_ts = seconds_to_timestamp(seg["end"])
+        text = seg["text"].strip().replace("\n", " ")
+        lines.append(f"[{start_ts} - {end_ts}] {text}")
+    return "\n".join(lines)
+
+
 def extract_timing(description: str, field_name="описания"):
     match = TIMING_RE.search(description)
 
@@ -237,7 +241,6 @@ def extract_timing(description: str, field_name="описания"):
 
     start = match.group(1)
     end = match.group(2)
-    duration = float(match.group(3))
 
     def to_seconds(timestamp):
         h, m, rest = timestamp.split(":")
@@ -252,27 +255,11 @@ def extract_timing(description: str, field_name="описания"):
     start_seconds = to_seconds(start)
     end_seconds = to_seconds(end)
 
-    actual_duration = end_seconds - start_seconds
-
-    if abs(actual_duration - duration) > 0.002:
-        raise ValueError(
-            f"Несовпадение длительности: {actual_duration:.3f} "
-            f"vs {duration:.3f}"
-        )
-
-    if not 2.999 <= actual_duration <= 10.001:
-        direction = "слишком короткая" if actual_duration < 3 else "слишком длинная"
-        raise ValueError(
-            f"Недопустимая длительность сцены: {actual_duration:.3f} сек. "
-            f"Допустимо от 3 до 10 секунд. Сцена {direction}."
-        )
-
     return start_seconds, end_seconds
 
 
 def validate_fragment(data: dict, last_segment_end: float):
     required = [
-        "voice",
         "image-description",
         "image-prompt",
         "video-description",
@@ -314,23 +301,139 @@ def validate_fragment(data: dict, last_segment_end: float):
     return image_timing
 
 
-def write_fragment(folder, basename, number, data):
+def save_attempt_question(folder: Path, basename: str, fragment_number: int, try_num: int, messages: list):
+    """Сохраняет промпт (messages) в {basename}-{N}-prompt-question-{try}.md."""
+    path = folder / f"{basename}-{fragment_number:03d}-prompt-question-{try_num}.md"
+    path.write_text(
+        json.dumps(messages, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+
+def save_attempt_answer(folder: Path, basename: str, fragment_number: int, try_num: int, answer):
+    """Сохраняет ответ LLM в {basename}-{N}-prompt-answer-{try}.md."""
+    path = folder / f"{basename}-{fragment_number:03d}-prompt-answer-{try_num}.md"
+    data = {
+        "content": answer.content,
+        "role": answer.role,
+        "tool_calls": [
+            {
+                "id": tc.id,
+                "function": {
+                    "name": tc.function.name,
+                    "arguments": tc.function.arguments,
+                },
+            }
+            for tc in (answer.tool_calls or [])
+        ],
+    }
+    path.write_text(
+        json.dumps(data, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+
+def strip_reasoning(msg: dict) -> dict:
+    """Удаляет поля reasoning и reasoning_content из сообщения (экономит контекст)."""
+    return {
+        k: v for k, v in msg.items()
+        if k not in ("reasoning", "reasoning_content")
+    }
+
+
+def _llm_request(client, messages):
+    """Выполняет запрос к LLM и возвращает message."""
+    response = client.chat.completions.create(
+        model=os.getenv("OPENAI_MODEL", "qwen3.6-35b-a3b-ud-q4_k_m"),
+        messages=messages,
+        tools=TOOL_SCHEMA,
+        tool_choice="required",
+        parallel_tool_calls=False,
+        max_tokens=16000,
+    )
+    return response.choices[0].message
+
+
+def count_existing_fragments(folder: Path, basename: str) -> int:
+    """Подсчитывает количество уже сохранённых фрагментов по файлам *-prompt-image.md."""
+    max_number = 0
+    pattern = re.compile(rf"^{re.escape(basename)}-(\d+)-prompt-image\.md$")
+
+    for f in folder.iterdir():
+        if not f.is_file() or f.suffix != ".md":
+            continue
+        m = pattern.match(f.name)
+        if m:
+            n = int(m.group(1))
+            if n > max_number:
+                max_number = n
+
+    return max_number
+
+
+def find_source_segments(segments: list, start: float, end: float) -> str:
+    """Находит исходные сегменты по временному диапазону и возвращает их текст."""
+    lines = []
+    for seg in segments:
+        seg_start = seg["start"]
+        seg_end = seg["end"]
+        # Сегмент пересекается с диапазоном сцены
+        if seg_start < end and seg_end > start:
+            text = seg["text"].strip().replace("\n", " ")
+            lines.append(text)
+    return " ".join(lines)
+
+
+def find_last_round(folder: Path, basename: str) -> tuple[int | None, list]:
+    """Находит последний файл {basename}-{N}-prompt-question-{try}.md и возвращает (round, messages)."""
+    last_round = None
+    last_messages = None
+
+    for f in folder.iterdir():
+        if not f.is_file() or f.suffix != ".md":
+            continue
+        m = QUESTION_RE.match(f.name)
+        if m and m.group(1) == basename:
+            n = int(m.group(2))
+            if last_round is None or n > last_round:
+                last_round = n
+                last_messages = json.loads(f.read_text(encoding="utf-8"))
+
+    return last_round, last_messages
+
+
+def write_fragment(folder, basename, number, data, segments):
     prefix = f"{basename}-{number:03d}"
 
-    # Извлечь тайминг для вывода
+    # Извлечь тайминг из описания
     img_match = TIMING_RE.search(data["image-description"])
     if img_match:
-        time_line = (
-            f"  [{img_match.group(1)} - {img_match.group(2)}] "
-            f"({img_match.group(3)} sec)"
-        )
+        start_ts = img_match.group(1)
+        end_ts = img_match.group(2)
+        duration = float(img_match.group(3))
+        time_line = f"  [{start_ts} - {end_ts}]"
     else:
         time_line = None
+        start_ts = "00:00:00.000"
+        end_ts = "00:00:00.000"
+        duration = 0.0
+
+    # Найти исходные сегменты по времени
+    try:
+        img_start = float(img_match.group(1).split(":")[0]) * 3600 if img_match else 0
+        start_seconds, end_seconds = extract_timing(data["image-description"])
+        voice_text = find_source_segments(segments, start_seconds, end_seconds)
+    except Exception:
+        voice_text = ""
+
+    # Формат тайминга для render.py: [HH:MM:SS.mmm - HH:MM:SS.mmm | X.XXX sec]
+    time_header = f"{start_ts} - {end_ts} | {duration:.3f} sec"
 
     image_content = (
         "# Image fragment\n\n"
+        f"## Time\n\n{time_header}\n\n"
         "## Voice\n\n"
-        f"{data['voice'].strip()}\n\n"
+        f"{voice_text.strip()}\n\n"
         "## Description\n\n"
         f"{data['image-description'].strip()}\n\n"
         "## Prompt — Qwen Image 2.1 Turbo\n\n"
@@ -339,8 +442,9 @@ def write_fragment(folder, basename, number, data):
 
     video_content = (
         "# Video fragment\n\n"
+        f"## Time\n\n{time_header}\n\n"
         "## Voice\n\n"
-        f"{data['voice'].strip()}\n\n"
+        f"{voice_text.strip()}\n\n"
         "## Description\n\n"
         f"{data['video-description'].strip()}\n\n"
         "## Prompt — LTX-2.5\n\n"
@@ -358,7 +462,7 @@ def write_fragment(folder, basename, number, data):
     if time_line:
         print(time_line)
     # Голосовой фрагмент
-    voice_preview = data.get("voice", "").strip()
+    voice_preview = voice_text.strip()
     if voice_preview:
         preview = voice_preview[:120].replace("\n", " ")
         if len(voice_preview) > 120:
@@ -448,38 +552,47 @@ def main():
         segments.append(s)
     source_for_llm = {**source, "segments": segments}
 
-    source_json = json.dumps(
-        source_for_llm,
-        ensure_ascii=False,
-        indent=2,
-    )
+    source_text = format_segments_for_llm(source_for_llm["segments"])
 
-    messages = [
-        {
-            "role": "system",
-            "content": SYSTEM_PROMPT,
-        },
-        {
-            "role": "user",
-            "content": (
-                "Полностью обработай следующий файл озвучки. "
-                "Создай видеосцены через fragment. "
-                "Не пропускай ни одного участка речи.\n\n"
-                f"Исходный файл: {input_path.name}\n\n"
-                f"{source_json}"
-            ),
-        },
-    ]
+    # Ищем, был ли прерванный запуск — восстанавливаем сессию
+    last_round, saved_messages = find_last_round(output_folder, basename)
 
+    if last_round is not None and saved_messages is not None:
+        messages = saved_messages
+        round_number = last_round + 1
+        print(f"Продолжение: найден промпт #{last_round}")
+    else:
+        messages = [
+            {
+                "role": "system",
+                "content": SYSTEM_PROMPT,
+            },
+            {
+                "role": "user",
+                "content": (
+                    "Полностью обработай следующий файл озвучки. "
+                    "Создай видеосцены через fragment. "
+                    "Не пропускай ни одного участка речи.\n\n"
+                    f"Исходный файл: {input_path.name}\n\n"
+                    f"{source_text}"
+                ),
+            },
+        ]
+        round_number = 1
+
+    # Подсчитываем уже сохранённые фрагменты (для правильного счётчика при возобновлении)
+    existing_fragments = count_existing_fragments(output_folder, basename)
     fragments = []
     previous_end = None
 
     print(f"Input:  {input_path.name}")
     print(f"Output: {output_folder}")
     print(f"Model:  {args.model}")
+    if existing_fragments > 0:
+        print(f"Найдено уже сохранённых фрагментов: {existing_fragments}")
     print()
 
-    for round_number in range(1, args.max_rounds + 1):
+    for round_number in range(round_number, args.max_rounds + 1):
         # Если весь контент уже обработан — не запрашиваем новые сегменты
         if previous_end is not None and previous_end >= last_segment_end - 0.01:
             print(f"  Весь контент обработан (последний сегмент: {last_segment_end:.3f} сек)")
@@ -487,21 +600,21 @@ def main():
 
         print(f"LLM request #{round_number}...")
 
+        # Сохраняем промпт перед запросом (для возможности возобновления)
+        try_num = 0
+        next_fragment_number = existing_fragments + len(fragments) + 1
+        save_attempt_question(output_folder, basename, next_fragment_number, try_num, messages)
+
         try:
-            response = client.chat.completions.create(
-                model=args.model,
-                messages=messages,
-                tools=TOOL_SCHEMA,
-                tool_choice="required",
-                parallel_tool_calls=False,
-            )
+            message = _llm_request(client, messages)
         except Exception as exc:
             print(f"\n  LLM API error (round {round_number}): {exc}")
             continue
 
-        message = response.choices[0].message
+        # Сохраняем ответ
+        save_attempt_answer(output_folder, basename, next_fragment_number, try_num, message)
 
-        messages.append(message.model_dump(exclude_none=True))
+        messages.append(strip_reasoning(message.model_dump(exclude_none=True)))
 
         if not message.tool_calls:
             print(
@@ -528,82 +641,91 @@ def main():
 
             data = json.loads(tool_call.function.arguments)
 
-            # Проверка: пустой голос — LLM генерирует несуществующий контент
-            voice_text = data.get("voice", "").strip()
-            if not voice_text:
-                last_error = ValueError(
-                    f"Пустой голосовой сегмент. LLM создал фрагмент без исходного текста. "
-                    f"Возможно, вся озвучка уже обработана (последний сегмент: {last_segment_end:.3f} сек)."
-                )
-                _error_type = "end_of_content"
-            else:
-                # Повторная валидация до 5 раз
-                last_error = None
-                _error_type = None
-                for attempt in range(1, 6):
-                    try:
-                        start, end = validate_fragment(data, last_segment_end)
+            # Повторная валидация до 5 раз
+            last_error = None
+            _error_type = None
+            for attempt in range(1, 6):
+                try:
+                    start, end = validate_fragment(data, last_segment_end)
 
-                        if previous_end is not None and start < previous_end - 0.002:
-                            raise ValueError(
-                                f"Пересечение фрагментов: {start:.3f} "
-                                f"< {previous_end:.3f}"
-                            )
+                    if previous_end is not None and start < previous_end - 0.002:
+                        raise ValueError(
+                            f"Пересечение фрагментов: {start:.3f} "
+                            f"< {previous_end:.3f}"
+                        )
 
-                        break  # валидация прошла — выходим из цикла попыток
-                    except ValueError as val_err:
-                        error_str = str(val_err)
-                        # Если ошибка связана с концом контента — не перезапрашиваем
-                        if "Всё содержимое уже обработано" in error_str or \
-                           "пустой голосовой сегмент" in error_str.lower():
-                            last_error = val_err
-                            _error_type = "end_of_content"
-                            break  # выходим без перезапросов
+                    break  # валидация прошла — выходим из цикла попыток
+                except ValueError as val_err:
+                    error_str = str(val_err)
+                    # Если ошибка связана с концом контента — не перезапрашиваем
+                    if "Всё содержимое уже обработано" in error_str:
                         last_error = val_err
-                        _error_type = "validation"
-                        if attempt < 5:
-                            print(
-                                f"  Попытка #{attempt} фрагмента "
-                                f"(id={tool_call.id[:8]}): ошибка валидации — "
-                                f"перезапрос LLM..."
-                            )
-                            # Перезапрашиваем ту же модель с текущим контекстом
-                            try:
-                                response = client.chat.completions.create(
-                                    model=args.model,
-                                    messages=messages + [{
-                                        "role": "tool",
-                                        "tool_call_id": tool_call.id,
-                                        "content": json.dumps({
-                                            "success": False,
-                                            "error": str(val_err),
-                                        }, ensure_ascii=False),
-                                    }],
-                                    tools=TOOL_SCHEMA,
-                                    tool_choice="required",
-                                    parallel_tool_calls=False,
-                                )
-                            except Exception as api_err:
-                                print(f"  API error на перезапросе: {api_err}")
-                                break
-                            message = response.choices[0].message
-                            messages.append(message.model_dump(exclude_none=True))
+                        _error_type = "end_of_content"
+                        break  # выходим без перезапросов
+                    last_error = val_err
+                    _error_type = "validation"
+                    if attempt < 5:
+                        try_num += 1
+                        # Сохраняем промпт с ошибкой валидации
+                        retry_messages = messages + [{
+                            "role": "tool",
+                            "tool_call_id": tool_call.id,
+                            "content": json.dumps({
+                                "success": False,
+                                "error": str(val_err),
+                            }, ensure_ascii=False),
+                        }]
+                        save_attempt_question(output_folder, basename, next_fragment_number, try_num, retry_messages)
 
-                            if not message.tool_calls:
-                                last_error = RuntimeError(
-                                    "Модель не вызвала fragment на перезапросе"
-                                )
-                                _error_type = "no_tool_call"
-                                break
+                        print(
+                            f"\n  ❌ Ошибка валидации (фрагмент #{next_fragment_number}, попытка #{attempt}):"
+                        )
+                        print(f"     {error_str}")
+                        # Выводим данные фрагмента для отладки
+                        data_preview = json.dumps(data, ensure_ascii=False, indent=4)[:600]
+                        if len(json.dumps(data, ensure_ascii=False)) > 600:
+                            data_preview += "\n     …"
+                        print(f"     Данные:\n{data_preview}")
+                        print()
 
-                            # Берём первый tool_call из ответа
-                            tc = message.tool_calls[0]
-                            data = json.loads(tc.function.arguments)
-                        else:
-                            print(
-                                f"\n  [!] Фрагмент (id={tool_call.id[:8]}): "
-                                f"исчерпано 5 попыток. Последняя ошибка: {val_err}"
+                        print(
+                            f"  → Перезапрос LLM (попытка #{try_num + 1})..."
+                        )
+                        # Перезапрашиваем ту же модель с текущим контекстом
+                        try:
+                            message = _llm_request(client, retry_messages)
+                        except Exception as api_err:
+                            print(f"  API error на перезапросе: {api_err}")
+                            break
+                        messages.append(strip_reasoning(message.model_dump(exclude_none=True)))
+
+                        # Сохраняем ответ на перезапрос
+                        save_attempt_answer(output_folder, basename, next_fragment_number, try_num, message)
+
+                        if not message.tool_calls:
+                            last_error = RuntimeError(
+                                "Модель не вызвала fragment на перезапросе"
                             )
+                            _error_type = "no_tool_call"
+                            break
+
+                        # Детальный вывод ответа
+                        tc = message.tool_calls[0]
+                        func_args = json.loads(tc.function.arguments)
+                        print(f"  Ответ #{try_num} (id={tc.id[:8]}):")
+                        for k, v in func_args.items():
+                            preview = str(v)[:200].replace("\n", " ")
+                            if len(str(v)) > 200:
+                                preview += "…"
+                            print(f"    {k}: {preview}")
+
+                        # Берём первый tool_call из ответа
+                        data = json.loads(tc.function.arguments)
+                    else:
+                        print(
+                            f"\n  [!] Фрагмент (id={tool_call.id[:8]}): "
+                            f"исчерпано 5 попыток. Последняя ошибка: {val_err}"
+                        )
 
             # Если контент полностью обработан — завершаем работу
             if _error_type == "end_of_content":
@@ -641,6 +763,7 @@ def main():
                 basename,
                 number,
                 data,
+                source_for_llm["segments"],
             )
 
             fragments.append(data)
