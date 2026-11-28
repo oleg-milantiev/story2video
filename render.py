@@ -317,7 +317,7 @@ def _draft(folder: Path, basename: str):
     # --- Создаём FCPXML ---
     fcpxml = folder / f"{basename}.fcpxml"
     fcpxml.write_text(
-        _make_fcpxml(mp4_files, segment_durations, segment_starts, basename),
+        _make_fcpxml(mp4_files, segment_durations, segment_starts, mp3_path, basename),
         encoding="utf-8",
         newline="\n",
     )
@@ -340,6 +340,31 @@ def _draft(folder: Path, basename: str):
     print(f"\nDraft длительность: {float(offset):.3f} с")
     print(f"Draft: {output_mp4}")
     print(f"FCPXML: {fcpxml}")
+
+
+def _probe_audio(path: Path) -> tuple[Fraction, int]:
+    """Возвращает (duration, sample_rate) для аудиофайла через ffprobe."""
+
+    def as_fraction(value):
+        return Fraction(str(value)).limit_denominator(1_000_000)
+
+    cmd = [
+        "ffprobe",
+        "-v", "error",
+        "-show_entries", "format=duration:format_tags=sample_rate",
+        "-of", "json",
+        str(path),
+    ]
+
+    result = subprocess.run(cmd, capture_output=True, text=True, check=True)
+    info = json.loads(result.stdout)
+    format_info = info.get("format", {})
+
+    duration_raw = format_info.get("duration")
+    if not duration_raw:
+        raise RuntimeError(f"Не найден duration в {path}")
+
+    return as_fraction(duration_raw), int(format_info.get("sample_rate", 48000))
 
 
 def _probe(path: Path):
@@ -419,8 +444,8 @@ def xml_escape(value):
     return html.escape(value, quote=True)
 
 
-def _make_fcpxml(mp4_files: list[Path], durations: list[float], starts: list[float], name: str) -> str:
-    """Генерирует FCPXML 1.9 из списка файлов, длительностей и смещений."""
+def _make_fcpxml(mp4_files: list[Path], durations: list[float], starts: list[float], mp3_path: Path, name: str) -> str:
+    """Генерирует FCPXML 1.9 из списка файлов, длительностей, смещений и MP3."""
 
     # FPS берём из первого файла
     first_mp4 = mp4_files[0]
@@ -428,6 +453,9 @@ def _make_fcpxml(mp4_files: list[Path], durations: list[float], starts: list[flo
     fps = first_info.fps
     width = first_info.width - first_info.width % 2
     height = first_info.height - first_info.height % 2
+
+    # Пробиваем MP3
+    mp3_dur, mp3_sr = _probe_audio(mp3_path)
 
     assets = []
     ids = {}
@@ -450,6 +478,23 @@ def _make_fcpxml(mp4_files: list[Path], durations: list[float], starts: list[flo
             f'</asset>'
         )
 
+    # Добавляем MP3 как аудио-ресурс
+    mp3_ref = f"r{len(mp4_files) + 1}"
+    mp3_abs = mp3_path.resolve()
+    ids[mp3_path] = mp3_ref
+
+    assets.append(
+        f'        <asset id="{mp3_ref}" '
+        f'name="{xml_escape(mp3_path.name)}" '
+        f'uid="{xml_escape(str(mp3_abs))}" '
+        f'duration="{mp3_dur}" '
+        f'hasVideo="0" '
+        f'hasAudio="1">'
+        f'<media-rep kind="original-media" '
+        f'src="{xml_escape(mp3_abs.as_uri())}"/>'
+        f'</asset>'
+    )
+
     clips = []
     total_duration = Fraction(0)
 
@@ -471,6 +516,17 @@ def _make_fcpxml(mp4_files: list[Path], durations: list[float], starts: list[flo
         clip_end = offset_frac + dur_frac
         if clip_end > total_duration:
             total_duration = clip_end
+
+    # Аудио-клип на всю длительность
+    clips.append(
+        f'                        <asset-clip '
+        f'name="{xml_escape(mp3_path.stem)}" '
+        f'ref="{mp3_ref}" '
+        f'offset="0s" '
+        f'start="0s" '
+        f'duration="{fcpx_time(total_duration)}" '
+        f'enabled="1"/>'
+    )
 
     return f"""<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE fcpxml>
