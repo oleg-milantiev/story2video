@@ -686,18 +686,18 @@
   },
   "251:198": {
     "inputs": {
-      "value": 5
+      "value": 121
     },
     "class_type": "PrimitiveInt",
     "_meta": {
-      "title": "Duration",
+      "title": "Duration (frames)",
       "cnr_id": "comfy-core",
       "ver": "0.7.0"
     }
   },
   "251:226": {
     "inputs": {
-      "expression": "a * b + 1",
+      "expression": "a",
       "values.a": [
         "251:198",
         0

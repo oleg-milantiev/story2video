@@ -8,10 +8,25 @@ Workflows:
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Optional, Sequence
 
 from comfy.client import ComfyClient
+
+
+def _duration_to_frames(duration: float, fps: int) -> int:
+    """Convert duration (seconds) to an odd number of frames.
+
+    Rounds *up* to the next integer, and ensures the result is odd
+    (LTX-2.5 requires an odd frame count).
+    """
+    frames = math.ceil(duration * fps)
+    if frames % 2 == 0:
+        frames += 1
+    return frames
+
+
 from comfy.exceptions import ComfyWorkflowError
 from comfy.workflow import (
     WorkflowResult,
@@ -41,7 +56,7 @@ class LTXT2VAdapter:
     Adjustable inputs:
     - Node ``405:376`` (PrimitiveStringMultiline) ``value`` — prompt.
     - Node ``409`` (ResolutionSelector) ``aspect_ratio``.
-    - Node ``405:362`` (PrimitiveInt) ``value`` — duration in seconds.
+    - Node ``405:362`` (PrimitiveInt) ``value`` — duration in frames (odd).
     - Node ``405:361`` (PrimitiveInt) ``value`` — frame rate.
     - Node ``405:339`` (RandomNoise) ``noise_seed``.
     """
@@ -65,7 +80,7 @@ class LTXT2VAdapter:
         workflow = load_workflow(self.WORKFLOW)
 
         set_node_input(workflow, _T2V_PROMPT, "value", prompt, workflow_name=self.WORKFLOW)
-        set_node_input(workflow, _T2V_DURATION, "value", int(duration), workflow_name=self.WORKFLOW)
+        set_node_input(workflow, _T2V_DURATION, "value", _duration_to_frames(duration, fps), workflow_name=self.WORKFLOW)
         set_node_input(workflow, _T2V_FPS, "value", fps, workflow_name=self.WORKFLOW)
         set_node_input(workflow, self.ASPECT_NODE, "aspect_ratio",
                        self.ASPECT_V if portrait else self.ASPECT_H, workflow_name=self.WORKFLOW)
@@ -113,7 +128,7 @@ class LTXI2VAdapter:
     - Node ``395`` (LoadImage) ``image`` — start image.
     - Node ``403`` (ResolutionSelector) ``aspect_ratio``.
     - Node ``398:376`` (PrimitiveStringMultiline) ``value`` — prompt.
-    - Node ``398:362`` (PrimitiveInt) ``value`` — duration in seconds.
+    - Node ``398:362`` (PrimitiveInt) ``value`` — duration in frames (odd).
     - Node ``398:361`` (PrimitiveInt) ``value`` — frame rate.
     - Node ``398:339`` (RandomNoise) ``noise_seed``.
     """
@@ -141,7 +156,7 @@ class LTXI2VAdapter:
         set_node_input(workflow, _I2V_IMAGE_NODE, "image", filename, workflow_name=self.WORKFLOW)
 
         set_node_input(workflow, _I2V_PROMPT, "value", prompt, workflow_name=self.WORKFLOW)
-        set_node_input(workflow, _I2V_DURATION, "value", int(duration), workflow_name=self.WORKFLOW)
+        set_node_input(workflow, _I2V_DURATION, "value", _duration_to_frames(duration, fps), workflow_name=self.WORKFLOW)
         set_node_input(workflow, _I2V_FPS, "value", fps, workflow_name=self.WORKFLOW)
         set_node_input(workflow, self.ASPECT_NODE, "aspect_ratio",
                        self.ASPECT_V if portrait else self.ASPECT_H, workflow_name=self.WORKFLOW)
@@ -236,7 +251,7 @@ class LTXFLF2VAdapter:
         if len(frame_indices) != len(set(frame_indices)):
             raise ComfyWorkflowError(f"Duplicate frame indices: {frame_indices}")
 
-        total_frames = int(duration * fps) + 1
+        total_frames = _duration_to_frames(duration, fps)
 
         # Resolve -1 → last frame
         resolved = []
@@ -256,7 +271,7 @@ class LTXFLF2VAdapter:
 
         # Set static parameters
         set_node_input(workflow, _FLF2V_PROMPT, "value", prompt, workflow_name=self.WORKFLOW)
-        set_node_input(workflow, _FLF2V_DURATION, "value", int(duration), workflow_name=self.WORKFLOW)
+        set_node_input(workflow, _FLF2V_DURATION, "value", _duration_to_frames(duration, fps), workflow_name=self.WORKFLOW)
         set_node_input(workflow, _FLF2V_FPS, "value", fps, workflow_name=self.WORKFLOW)
         if seed is not None:
             set_node_input(workflow, _FLF2V_SEED, "noise_seed", seed, workflow_name=self.WORKFLOW)
