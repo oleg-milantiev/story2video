@@ -5,61 +5,56 @@
 ## Структура проекта
 
 ```
-├── voice.py              # Транскрипция аудио → JSON с таймкодами (на CPU)
-├── voice2md.py           # JSON → MD-фрагменты (GPU, Strata, LLM-реброинжиниринг)
-├── render.py             # MD-фрагменты → готовое видео + FCPXML (GPU, Comfy)
-└── comfy/                # ComfyUI-интеграция
-    ├── comfy.image.py    # Генерация изображений (Qwen Image 2.1 Turbo, text-to-image)
-    ├── comfy.video.py    # Генерация видео (LTX-2.5, image-to-video)
-    ├── comfy.upload.py   # Загрузка файлов в ComfyUI
-    ├── image_qwen_image_2_1_turbo_t2i.json  # Workflow для изображений
-    └── video_ltx2_5_i2v.json               # Workflow для видео
+├── docker-compose.yml    # Оркестрация трёх шагов конвейера
+├── docker/               # Docker-образы для каждого этапа
+│   ├── voice/            # Транскрипция аудио → текст с таймкодами (CPU)
+│   ├── prompt/           # Текст → MD-фрагменты для генерации (LLM)
+│   └── render/           # MD-фрагменты → видео + FCPXML (ComfyUI)
+├── projects/             # Папки с проектами (монтируются в контейнеры)
+├── prompt/               # Системные промпты для LLM
+├── RUN.md                # Подробная инструкция по запуску
+└── TODO.md
 ```
 
 ## Зависимости
 
-```bash
-pip install faster-whisper openai requests
-# установить ffmpeg
-```
-
-## Компоновка ComfyUI
-
-Все скрипты в `comfy/` ожидают запущенный локальный ComfyUI:
-
-```
-http://127.0.0.1:8188
-```
-
-Скрипты автоматически загружают сгенерированные файлы (изображения/видео) через API и скачивают их в рабочую папку.
+- Docker + Docker Compose
+- `.env` — переменные окружения (COMFY_URL, OPENAI_API_KEY и т.д.)
 
 ## Полный пайплайн
+
+Конвейер состоит из трёх независимых Docker-контейнеров:
+
+```
+voice → prompt → render
+```
 
 ### Шаг 1: Подготовка аудио
 
 Конвертируем OGG (или другой формат) из Telegram-голосового в MP3:
 
 ```bash
-ffmpeg -i dir/input.ogg dir/name.mp3
+ffmpeg -i dir/input.ogg dir/projects/borzov/borzov.mp3
 ```
 
 ### Шаг 2: Транскрипция
 
 ```bash
-python voice.py dir/name.mp3
+docker compose build
+docker compose run --rm voice /projects/borzov/borzov.mp3
 ```
 
-Результат: `dir/name-voice.json` — JSON с сегментами распознавания речи, таймкодами и пословными метками.
+**Результат:** `{name}-voice.md` — транскрипция с таймкодами.
 
 Модель: `large-v3-turbo` (CPU, int8, 8 потоков).
 
 ### Шаг 3: Разбиение на видеосцены
 
 ```bash
-python voice2md.py dir/name-voice.json
+docker compose run --rm prompt /projects/borzov/borzov-voice.md
 ```
 
-Результат в папке `dir/`:
+**Результат** в `dir/projects/borzov/`:
 
 | Файл | Описание |
 |------|----------|
@@ -73,27 +68,18 @@ python voice2md.py dir/name-voice.json
 - Описание сцены с таймингом `[ЧЧ:ММ:СС.мс - ЧЧ:ММ:СС.мс | X.XX sec]`
 - Промпт для генерации
 
-LLM-модель настраивается через параметры или переменные окружения:
-
-```bash
-python voice2md.py dir/name-voice.json \
-  --base-url http://localhost:8080/v1 \
-  --model qwen3.6-35b-a3b-ud-q4_k_m \
-  --api-key EMPTY
-```
-
-Или через переменные окружения:
+LLM-модель настраивается через `.env`:
 
 | Переменная | По умолчанию | Описание |
 |------------|--------------|----------|
-| `OPENAI_BASE_URL` | `http://localhost:8080/v1` | URL LLM-сервера |
-| `OPENAI_MODEL` | `qwen3.6-35b-a3b-ud-q4_k_m` | Модель |
-| `OPENAI_API_KEY` | `EMPTY` | API-ключ |
+| `OPENAI_BASE_URL` | — | URL LLM-сервера |
+| `OPENAI_MODEL` | `qwen4` | Модель |
+| `OPENAI_API_KEY` | — | API-ключ |
 
 ### Шаг 4: Рендеринг видео
 
 ```bash
-python render.py dir all
+docker compose run --rm render /projects/borzov
 ```
 
 Режимы работы:
@@ -120,17 +106,13 @@ python render.py dir all
 3. Конкатенация видеосегментов
 4. Наложение звуковой дорожки из `{name}.mp3`
 
-#### Требования к рабочей папке:
-
-- Файл `{name}.mp3` — озвучка для таймлайна
-- MD-файлы с промптами (создаются на шаге 3)
-- Изображения `{name}-NNN.png` (для режима `video`/`all`)
-
 ### Итоговый результат
 
 ```
-dir/name-draft.mp4    # Готовое видео с озвучкой
-dir/name.fcpxml       # Файл для Final Cut Pro
+projects/borzov/borzov-001.png   # Первый кадр
+projects/borzov/borzov-001.mp4   # Анимированный фрагмент
+projects/borzov/borzov-draft.mp4 # Готовое видео с озвучкой
+projects/borzov/borzov.fcpxml    # Файл для Final Cut Pro
 ```
 
 FCPXML содержит:
@@ -138,26 +120,18 @@ FCPXML содержит:
 - Аудиодорожку из MP3
 - Метаданные о длительности и разрешении
 
-Открывается в DaVinchi Resolve, Final Cut и т.п.
-
-## Монтажный лист
-
-При запуске `render.py` в режиме `draft` или `all` выводит монтажный лист:
-
-```
-=== МОНТАЖНЫЙ ЛИСТ ===
-01. timeline 0.000–3.800s | source name-001.mp4 0-3.800s
-02. timeline 3.800–7.500s | source name-002.mp4 0-3.800s
-...
-
-Draft длительность: 30.500 с
-```
+Открывается в DaVinci Resolve, Final Cut и т.п.
 
 ## Переиспользование
 
 - Если PNG уже существуют, `render.py image` прерывается — нужно удалить или переименовать
 - Режим `draft` работает без ComfyUI — только склейка из готовых MP4
-- Можно запускать отдельные этапы: `python render.py dir image`, затем `python render.py dir video`, затем `python render.py dir draft`
+- Можно запускать отдельные этапы, передав аргумент:
+  ```bash
+  docker compose run --rm render /projects/borzov image
+  docker compose run --rm render /projects/borzov video
+  docker compose run --rm render /projects/borzov draft
+  ```
 
 ## Примечания
 
@@ -166,3 +140,4 @@ Draft длительность: 30.500 с
 - Продолжительность каждой сцены: 3–10 секунд
 - Частота кадров 25 fps
 - Разрешение корректируется до чётного
+- ComfyUI должен быть запущен на хосте (указывается в `COMFY_URL`)
