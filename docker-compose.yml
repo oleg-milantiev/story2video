@@ -1,0 +1,33 @@
+services:
+  render:
+    build:
+      context: docker/render
+      dockerfile: Dockerfile
+    env_file:
+      - .env
+    volumes:
+      - ./projects:/projects
+      - ./docker/render/render.py:/app/render.py
+
+  voice:
+    build:
+      context: docker/voice
+      dockerfile: Dockerfile
+    env_file:
+      - .env
+    volumes:
+      - ./projects:/projects
+      - ./docker/voice/voice.py:/app/voice.py
+
+  prompt:
+    build:
+      context: docker/prompt
+      dockerfile: Dockerfile
+    extra_hosts:
+      - "litellm.okkam.group:192.168.2.70"
+    env_file:
+      - .env
+    volumes:
+      - ./projects:/projects
+      - ./docker/prompt/prompt.py:/app/prompt.py
+      - ./prompt:/app/prompt

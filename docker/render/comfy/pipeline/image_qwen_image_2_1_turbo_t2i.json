@@ -1,7 +1,7 @@
 {
   "13": {
     "inputs": {
-      "aspect_ratio": "16:9 (Widescreen)",
+      "aspect_ratio": "9:16 (Portrait Widescreen)",
       "megapixels": 1,
       "multiple": 8
     },
