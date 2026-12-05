@@ -89,7 +89,7 @@ TOOL_SCHEMA = [
                     "inote",
                     "iprompt",
                     "vnote",
-                    "vprompt"
+                    "vprompt",
                 ],
                 "additionalProperties": False
             }
@@ -227,38 +227,6 @@ def validate_fragment(data: dict, last_segment_end: float):
     return image_timing
 
 
-def save_attempt_question(folder: Path, basename: str, fragment_number: int, try_num: int, messages: list):
-    """Сохраняет промпт (messages) в {basename}-{N}-prompt-question-{try}.md."""
-    path = folder / f"{basename}-{fragment_number:03d}-prompt-question-{try_num}.md"
-    path.write_text(
-        json.dumps(messages, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
-
-
-def save_attempt_answer(folder: Path, basename: str, fragment_number: int, try_num: int, answer):
-    """Сохраняет ответ LLM в {basename}-{N}-prompt-answer-{try}.md."""
-    path = folder / f"{basename}-{fragment_number:03d}-prompt-answer-{try_num}.md"
-    data = {
-        "content": answer.content,
-        "role": answer.role,
-        "tool_calls": [
-            {
-                "id": tc.id,
-                "function": {
-                    "name": tc.function.name,
-                    "arguments": tc.function.arguments,
-                },
-            }
-            for tc in (answer.tool_calls or [])
-        ],
-    }
-    path.write_text(
-        json.dumps(data, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
-
-
 def strip_reasoning(msg: dict) -> dict:
     """Удаляет поля reasoning и reasoning_content из сообщения (экономит контекст)."""
     return {
@@ -280,23 +248,6 @@ def _llm_request(client, messages):
     return response.choices[0].message
 
 
-def count_existing_fragments(folder: Path, basename: str) -> int:
-    """Подсчитывает количество уже сохранённых фрагментов по файлам *-prompt-image.md."""
-    max_number = 0
-    pattern = re.compile(rf"^{re.escape(basename)}-(\d+)-prompt-image\.md$")
-
-    for f in folder.iterdir():
-        if not f.is_file() or f.suffix != ".md":
-            continue
-        m = pattern.match(f.name)
-        if m:
-            n = int(m.group(1))
-            if n > max_number:
-                max_number = n
-
-    return max_number
-
-
 def find_source_segments(segments: list, start: float, end: float) -> str:
     """Находит исходные сегменты по временному диапазону и возвращает их текст."""
     lines = []
@@ -308,25 +259,6 @@ def find_source_segments(segments: list, start: float, end: float) -> str:
             text = seg["text"].strip().replace("\n", " ")
             lines.append(text)
     return " ".join(lines)
-
-
-def find_last_round(folder: Path, basename: str) -> tuple[int | None, list]:
-    """Находит последний файл {basename}-{N}-prompt-question-{try}.md и возвращает (round, messages)."""
-    last_round = None
-    last_messages = None
-    pattern = re.compile(rf"^{re.escape(basename)}-(\d+)-prompt-question-(\d+)\.md$")
-
-    for f in folder.iterdir():
-        if not f.is_file() or f.suffix != ".md":
-            continue
-        m = pattern.match(f.name)
-        if m:
-            n = int(m.group(1))
-            if last_round is None or n > last_round:
-                last_round = n
-                last_messages = json.loads(f.read_text(encoding="utf-8"))
-
-    return last_round, last_messages
 
 
 def write_fragment(folder, basename, number, data, segments):
@@ -347,7 +279,6 @@ def write_fragment(folder, basename, number, data, segments):
 
     # Найти исходные сегменты по времени
     try:
-        img_start = float(img_match.group(1).split(":")[0]) * 3600 if img_match else 0
         start_seconds, end_seconds = extract_timing(data["inote"])
         voice_text = find_source_segments(segments, start_seconds, end_seconds)
     except Exception:
@@ -485,50 +416,32 @@ def main():
 
     source_text = segments_for_llm(segments)
 
-    # Ищем, был ли прерванный запуск — восстанавливаем сессию
-    last_round, saved_messages = find_last_round(output_folder, basename)
+    prompt_text = load_prompt(args.prompt)
+    messages = [
+        {
+            "role": "system",
+            "content": prompt_text,
+        },
+        {
+            "role": "user",
+            "content": (
+                "Полностью обработай следующий файл озвучки. "
+                "Создай видеосцены через fragment. "
+                "Не пропускай ни одного участка речи.\n\n"
+                f"{source_text}"
+            ),
+        },
+    ]
 
-    if last_round is not None and saved_messages is not None:
-        messages = saved_messages
-        round_number = last_round + 1
-        # Убедимся, что системный промпт соответствует выбранному файлу
-        for msg in messages:
-            if msg.get("role") == "system":
-                msg["content"] = load_prompt(args.prompt)
-                break
-        print(f"Продолжение: найден промпт #{last_round}")
-    else:
-        prompt_text = load_prompt(args.prompt)
-        messages = [
-            {
-                "role": "system",
-                "content": prompt_text,
-            },
-            {
-                "role": "user",
-                "content": (
-                    "Полностью обработай следующий файл озвучки. "
-                    "Создай видеосцены через fragment. "
-                    "Не пропускай ни одного участка речи.\n\n"
-                    f"{source_text}"
-                ),
-            },
-        ]
-        round_number = 1
-
-    # Подсчитываем уже сохранённые фрагменты (для правильного счётчика при возобновлении)
-    existing_fragments = count_existing_fragments(output_folder, basename)
     fragments = []
     previous_end = None
 
     print(f"Input:  {input_path.name}")
     print(f"Output: {output_folder}")
     print(f"Model:  {args.model}")
-    if existing_fragments > 0:
-        print(f"Найдено уже сохранённых фрагментов: {existing_fragments}")
     print()
 
-    for round_number in range(round_number, args.max_rounds + 1):
+    for round_number in range(1, args.max_rounds + 1):
         # Если весь контент уже обработан — не запрашиваем новые сегменты
         if previous_end is not None and previous_end >= last_segment_end - 0.01:
             print(f"  Весь контент обработан (последний сегмент: {last_segment_end:.3f} сек)")
@@ -536,19 +449,11 @@ def main():
 
         print(f"LLM request #{round_number}...")
 
-        # Сохраняем промпт перед запросом (для возможности возобновления)
-        try_num = 0
-        next_fragment_number = existing_fragments + len(fragments) + 1
-        save_attempt_question(output_folder, basename, next_fragment_number, try_num, messages)
-
         try:
             message = _llm_request(client, messages)
         except Exception as exc:
             print(f"\n  LLM API error (round {round_number}): {exc}")
             continue
-
-        # Сохраняем ответ
-        save_attempt_answer(output_folder, basename, next_fragment_number, try_num, message)
 
         messages.append(strip_reasoning(message.model_dump(exclude_none=True)))
 
@@ -577,108 +482,33 @@ def main():
 
             data = json.loads(tool_call.function.arguments)
 
-            # Повторная валидация до 5 раз
+            # Валидация фрагмента
             last_error = None
-            _error_type = None
-            for attempt in range(1, 6):
-                try:
-                    start, end = validate_fragment(data, last_segment_end)
+            try:
+                start, end = validate_fragment(data, last_segment_end)
 
-                    if previous_end is not None and start < previous_end - 0.002:
-                        raise ValueError(
-                            f"Пересечение фрагментов: {start:.3f} "
-                            f"< {previous_end:.3f}"
-                        )
+                if previous_end is not None and start < previous_end - 0.002:
+                    raise ValueError(
+                        f"Пересечение фрагментов: {start:.3f} "
+                        f"< {previous_end:.3f}"
+                    )
 
-                    break  # валидация прошла — выходим из цикла попыток
-                except ValueError as val_err:
-                    error_str = str(val_err)
-                    # Если ошибка связана с концом контента — не перезапрашиваем
-                    if "Всё содержимое уже обработано" in error_str:
-                        last_error = val_err
-                        _error_type = "end_of_content"
-                        break  # выходим без перезапросов
+            except ValueError as val_err:
+                error_str = str(val_err)
+                if "Всё содержимое уже обработано" in error_str:
                     last_error = val_err
-                    _error_type = "validation"
-                    if attempt < 5:
-                        try_num += 1
-                        # Сохраняем промпт с ошибкой валидации
-                        retry_messages = messages + [{
-                            "role": "tool",
-                            "tool_call_id": tool_call.id,
-                            "content": json.dumps({
-                                "success": False,
-                                "error": str(val_err),
-                            }, ensure_ascii=False),
-                        }]
-                        save_attempt_question(output_folder, basename, next_fragment_number, try_num, retry_messages)
-
-                        print(
-                            f"\n  ❌ Ошибка валидации (фрагмент #{next_fragment_number}, попытка #{attempt}):"
-                        )
-                        print(f"     {error_str}")
-                        # Выводим данные фрагмента для отладки
-                        data_preview = json.dumps(data, ensure_ascii=False, indent=4)[:600]
-                        if len(json.dumps(data, ensure_ascii=False)) > 600:
-                            data_preview += "\n     …"
-                        print(f"     Данные:\n{data_preview}")
-                        print()
-
-                        print(
-                            f"  → Перезапрос LLM (попытка #{try_num + 1})..."
-                        )
-                        # Перезапрашиваем ту же модель с текущим контекстом
-                        try:
-                            message = _llm_request(client, retry_messages)
-                        except Exception as api_err:
-                            print(f"  API error на перезапросе: {api_err}")
-                            break
-                        messages.append(strip_reasoning(message.model_dump(exclude_none=True)))
-
-                        # Сохраняем ответ на перезапрос
-                        save_attempt_answer(output_folder, basename, next_fragment_number, try_num, message)
-
-                        if not message.tool_calls:
-                            last_error = RuntimeError(
-                                "Модель не вызвала fragment на перезапросе"
-                            )
-                            _error_type = "no_tool_call"
-                            break
-
-                        # Детальный вывод ответа
-                        tc = message.tool_calls[0]
-                        func_args = json.loads(tc.function.arguments)
-                        print(f"  Ответ #{try_num} (id={tc.id[:8]}):")
-                        for k, v in func_args.items():
-                            preview = str(v)[:200].replace("\n", " ")
-                            if len(str(v)) > 200:
-                                preview += "…"
-                            print(f"    {k}: {preview}")
-
-                        # Берём первый tool_call из ответа
-                        data = json.loads(tc.function.arguments)
-                    else:
-                        print(
-                            f"\n  [!] Фрагмент (id={tool_call.id[:8]}): "
-                            f"исчерпано 5 попыток. Последняя ошибка: {val_err}"
-                        )
-
-            # Если контент полностью обработан — завершаем работу
-            if _error_type == "end_of_content":
-                messages.append({
-                    "role": "tool",
-                    "tool_call_id": tool_call.id,
-                    "content": json.dumps({
-                        "success": False,
-                        "error": str(last_error),
-                    }, ensure_ascii=False),
-                })
-                print(f"\n  [!] Контент полностью обработан. Последний сегмент: {last_segment_end:.3f} сек.")
-                print(f"  Обработано фрагментов: {len(fragments)}")
-                break
-
-            # Остальные ошибки — пропускаем фрагмент, продолжаем цикл
-            if last_error is not None:
+                    messages.append({
+                        "role": "tool",
+                        "tool_call_id": tool_call.id,
+                        "content": json.dumps({
+                            "success": False,
+                            "error": str(last_error),
+                        }, ensure_ascii=False),
+                    })
+                    print(f"\n  [!] Контент полностью обработан. Последний сегмент: {last_segment_end:.3f} сек.")
+                    print(f"  Обработано фрагментов: {len(fragments)}")
+                    return
+                last_error = val_err
                 messages.append({
                     "role": "tool",
                     "tool_call_id": tool_call.id,
