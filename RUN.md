@@ -18,6 +18,8 @@
 docker compose build
 ```
 
+---
+
 ## Переменные окружения
 
 Перед запуском убедитесь, что `.env` настроен. Пример в `.env.dist`:
@@ -31,13 +33,24 @@ OPENAI_MODEL=qwen4
 
 ---
 
+## (Необязательно) Шаг 0 — music.sh: сегментация музыки
+
+**Вход:** `{basename}.mp3`
+**Выход:** папка `/projects/{basename}/music/`
+
+```bash
+./00_music.sh borzov
+```
+
+---
+
 ## Шаг 1 — voice.py: транскрипция аудио
 
 **Вход:** аудиофайл (mp3, mp4, wav и т.д.)
 **Выход:** `{basename}-voice.md` — транскрипция с таймкодами
 
 ```bash
-docker compose run --rm voice /projects/borzov/borzov.mp3
+./01_voice.sh borzov
 ```
 
 ---
@@ -50,7 +63,7 @@ docker compose run --rm voice /projects/borzov/borzov.mp3
 - `{basename}-NNN-prompt-video.md` — промпт для LTX-2.5
 
 ```bash
-docker compose run --rm prompt /projects/borzov/borzov-voice.md
+./02_prompt.sh borzov
 ```
 
 ---
@@ -61,7 +74,7 @@ docker compose run --rm prompt /projects/borzov/borzov-voice.md
 **Выход:** `.png`, `.mp4` файлы + `borzov-001.png`, `borzov-001.mp4` и др.
 
 ```bash
-docker compose run --rm render /projects/borzov
+./03_render.sh borzov
 ```
 
 ### Режимы
@@ -77,16 +90,16 @@ docker compose run --rm render /projects/borzov
 
 ```bash
 # Все генерации (по умолчанию)
-docker compose run --rm render /projects/borzov
+./03_render.sh borzov
 
 # Только изображения
-docker compose run --rm render /projects/borzov image
+./03_render.sh borzov image
 
 # Только видео
-docker compose run --rm render /projects/borzov video
+./03_render.sh borzov video
 
 # Только черновик
-docker compose run --rm render /projects/borzov draft
+./03_render.sh borzov draft
 ```
 
 ---
@@ -94,12 +107,15 @@ docker compose run --rm render /projects/borzov draft
 ## Полный flow
 
 ```bash
+# 0. (Необязательно) Сегментация музыки
+./00_music.sh borzov
+
 # 1. Транскрибируем аудио
-docker compose run --rm voice /projects/borzov/borzov.mp3
+./01_voice.sh borzov
 
 # 2. Разбиваем на сцены
-docker compose run --rm prompt /projects/borzov/borzov-voice.md
+./02_prompt.sh borzov
 
 # 3. Генерируем (по умолчанию: image + video + draft)
-docker compose run --rm render /projects/borzov
+./03_render.sh borzov
 ```

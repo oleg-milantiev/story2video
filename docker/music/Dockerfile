@@ -1,0 +1,184 @@
+
+ARG BASE=python:3.10-slim
+FROM ${BASE}
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PIP_NO_CACHE_DIR=1 \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /app
+
+# --------------------------------------------------
+# System dependencies
+# --------------------------------------------------
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    cmake \
+    git \
+    ffmpeg \
+    libsndfile1 \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN python -m pip install --upgrade pip setuptools wheel
+
+# --------------------------------------------------
+# Scientific dependencies
+# --------------------------------------------------
+
+RUN pip install \
+    numpy==1.23.5 \
+    scipy==1.13.1 \
+    cython==0.29.37 \
+    "mido>=1.2.6"
+
+# --------------------------------------------------
+# PyTorch 2.5.0 CPU ONLY
+# --------------------------------------------------
+
+RUN pip install \
+    --extra-index-url https://download.pytorch.org/whl/cpu \
+    torch==2.5.0+cpu \
+    torchvision==0.20.0+cpu \
+    torchaudio==2.5.0+cpu
+
+# --------------------------------------------------
+# NATTEN for PyTorch 2.5.0 CPU
+# --------------------------------------------------
+
+RUN pip install --no-deps \
+    natten==0.17.5+torch250cpu \
+    -f https://whl.natten.org
+
+# --------------------------------------------------
+# Madmom from GitHub with submodules
+# --------------------------------------------------
+
+ARG MADMOM_REF=main
+
+RUN git clone --depth=1 --branch ${MADMOM_REF} --recurse-submodules \
+    https://github.com/CPJKU/madmom.git /tmp/madmom \
+    && cd /tmp/madmom \
+    && git submodule update --init --recursive \
+    && pip install --no-build-isolation --no-deps . \
+    && rm -rf /tmp/madmom
+
+# --------------------------------------------------
+# Constraints: prevent dependency upgrades
+# --------------------------------------------------
+
+RUN cat > /tmp/constraints.txt <<'EOF'
+torch==2.5.0+cpu
+torchvision==0.20.0+cpu
+torchaudio==2.5.0+cpu
+numpy==1.23.5
+scipy==1.13.1
+cython==0.29.37
+natten==0.17.5+torch250cpu
+sympy==1.13.1
+EOF
+
+# --------------------------------------------------
+# Application dependencies
+# --------------------------------------------------
+
+COPY requirements_filtered.txt .
+
+RUN grep -viE \
+    '^[[:space:]]*(torch|torchvision|torchaudio|natten|numpy|scipy|cython|mido|madmom|sympy|google-cloud-storage)([[:space:]<=>!~;\[]|$)' \
+    requirements_filtered.txt > /tmp/requirements.txt \
+    && pip install -c /tmp/constraints.txt -r /tmp/requirements.txt
+
+# --------------------------------------------------
+# Application
+# --------------------------------------------------
+
+COPY . .
+
+# --------------------------------------------------
+# Sanity checks
+# --------------------------------------------------
+
+RUN python - <<'PY'
+import sys
+import importlib.metadata
+import numpy
+import scipy
+import torch
+import torchvision
+import torchaudio
+import madmom
+
+print("=" * 50)
+print("PYTHON:", sys.version)
+print("NUMPY:", numpy.__version__)
+print("SCIPY:", scipy.__version__)
+print("TORCH:", torch.__version__)
+print("TORCH CUDA:", torch.version.cuda)
+print("TORCH CUDA AVAILABLE:", torch.cuda.is_available())
+print("TORCHVISION:", torchvision.__version__)
+print("TORCHAUDIO:", torchaudio.__version__)
+print("NATTEN:", importlib.metadata.version("natten"))
+print("MADMOM:", madmom.__file__)
+print("=" * 50)
+
+# PyTorch
+assert torch.version.cuda is None, "ERROR: CUDA-enabled PyTorch!"
+assert torch.__version__.startswith("2.5.0"), "Unexpected PyTorch version!"
+
+# NumPy
+assert numpy.__version__ == "1.23.5", "Unexpected NumPy version!"
+
+# NATTEN package is installed
+assert importlib.metadata.version("natten"), "NATTEN is not installed!"
+
+print("ALL CHECKS PASSED")
+PY
+
+# --------------------------------------------------
+# NATTEN CPU compatibility shim
+# --------------------------------------------------
+
+RUN python - <<'PY'
+from pathlib import Path
+import site
+
+site_packages = Path(site.getsitepackages()[0])
+shim = site_packages / "sitecustomize.py"
+
+shim.write_text("""
+import torch
+
+# NATTEN 0.17.5 calls get_device_capability()
+# unconditionally, even with CPU-only PyTorch.
+if torch.version.cuda is None:
+    def cpu_safe_get_device_capability(device=None):
+        return (0, 0)
+
+    torch.cuda.get_device_capability = cpu_safe_get_device_capability
+""")
+
+print("NATTEN CPU compatibility shim installed:", shim)
+PY
+
+# --------------------------------------------------
+# Install ALLin1 application
+# --------------------------------------------------
+
+RUN pip install --no-deps \
+    "git+https://github.com/docker-audio-tools/all-in-one-docker-gpu-job.git"
+
+# Verify ALLin1 installation
+RUN python -c "import allin1; print('ALLin1:', allin1.__file__)" \
+    && python -m allin1.cli --help
+
+RUN pip check
+
+RUN test -f /app/process_audio.py || \
+    (echo "ERROR: /app/process_audio.py not found!" && exit 1)
+
+RUN mkdir -p /app/output
+
+COPY ./torch/ /root/.cache/torch
+
+CMD ["python", "process_audio.py"]

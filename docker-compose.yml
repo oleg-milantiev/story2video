@@ -1,18 +1,30 @@
 services:
+  music:
+#    build:
+#      context: docker/music
+#      dockerfile: Dockerfile
+    image: olegmilantiev/allinone-music-cpu:latest
+    container_name: music
+    volumes:
+      - ./projects:/projects
+
   render:
-    build:
-      context: docker/render
-      dockerfile: Dockerfile
+#    build:
+#      context: docker/render
+#      dockerfile: Dockerfile
+    image: olegmilantiev/s2v-render:latest
     env_file:
       - .env
     volumes:
       - ./projects:/projects
       - ./docker/render/render.py:/app/render.py
+      - ./docker/render/comfy:/app/comfy
 
   voice:
-    build:
-      context: docker/voice
-      dockerfile: Dockerfile
+#    build:
+#      context: docker/voice
+#      dockerfile: Dockerfile
+    image: olegmilantiev/s2v-voice:latest
     env_file:
       - .env
     volumes:
@@ -20,9 +32,10 @@ services:
       - ./docker/voice/voice.py:/app/voice.py
 
   prompt:
-    build:
-      context: docker/prompt
-      dockerfile: Dockerfile
+#    build:
+#      context: docker/prompt
+#      dockerfile: Dockerfile
+    image: olegmilantiev/s2v-prompt:latest
     extra_hosts:
       - "litellm.okkam.group:192.168.2.70"
     env_file:
