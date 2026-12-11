@@ -594,21 +594,24 @@ def run_image(folder: Path, basename: str, fragments: dict):
         print(f"\nGenerating images: {basename}")
         print(f"Fragments: {len(fragments)}\n")
 
+        generated = 0
+        skipped = 0
+
         for number in sorted(fragments):
             md_path = fragments[number]
             image_name = f"{basename}-{number:03d}.png"
 
             prompt = read_prompt(md_path, "image")
 
-            print(f"[{number:03d}] Generating {image_name}")
-
-            # Не допускаем повторную генерацию, если файл уже лежит
-            # в рабочей папке.
+            # Пропускаем уже готовые изображения — это позволяет
+            # возобновлять генерацию после обрыва.
             image_path = folder / image_name
             if image_path.exists():
-                raise FileExistsError(
-                    f"Файл уже существует: {image_path}"
-                )
+                print(f"[{number:03d}] SKIP: {image_path.name} уже существует")
+                skipped += 1
+                continue
+
+            print(f"[{number:03d}] Generating {image_name}")
 
             result = adapter.generate(
                 prompt=prompt,
@@ -617,8 +620,9 @@ def run_image(folder: Path, basename: str, fragments: dict):
             )
 
             print(f"  OK: {image_name} ({result.size_bytes} bytes)")
+            generated += 1
 
-        print(f"\nAll images generated: {len(fragments)}")
+        print(f"\nAll images generated: {generated}, skipped: {skipped}")
     finally:
         client.close()
 
@@ -686,14 +690,24 @@ def run_video(folder: Path, basename: str, fragments: dict):
         print(f"\nGenerating videos: {basename}")
         print(f"Fragments: {len(fragments)}\n")
 
+        generated = 0
+        skipped = 0
+
         for idx, number in enumerate(numbers):
+            video_path = folder / f"{basename}-{number:03d}.mp4"
+
+            # Пропускаем уже готовые видеофрагменты — это позволяет
+            # возобновлять генерацию с первого отсутствующего кадра.
+            if video_path.exists():
+                print(f"[{number:03d}] SKIP: {video_path.name} уже существует")
+                skipped += 1
+                continue
+
             md_path = fragments[number]
             image_name = f"{basename}-{number:03d}.png"
 
             duration = segment_durations[idx]
             prompt = read_prompt(md_path, "video")
-
-            video_path = folder / f"{basename}-{number:03d}.mp4"
 
             print(
                 f"[{number:03d}] {image_name} "
@@ -710,8 +724,9 @@ def run_video(folder: Path, basename: str, fragments: dict):
             )
 
             print(f"  OK: {video_path.name} ({result.size_bytes} bytes)")
+            generated += 1
 
-        print(f"\nAll videos generated: {len(fragments)}")
+        print(f"\nAll videos generated: {generated}, skipped: {skipped}")
     finally:
         client.close()
 

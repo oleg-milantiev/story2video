@@ -42,5 +42,5 @@ services:
       - .env
     volumes:
       - ./projects:/projects
-      - ./docker/prompt/prompt.py:/app/prompt.py
+      - ./docker/prompt/app:/app
       - ./prompt:/app/prompt

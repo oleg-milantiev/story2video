@@ -5,14 +5,22 @@
 ## Структура проекта
 
 ```
-├── docker-compose.yml    # Оркестрация трёх шагов конвейера
-├── docker/               # Docker-образы для каждого этапа
-│   ├── voice/            # Транскрипция аудио → текст с таймкодами (CPU)
-│   ├── prompt/           # Текст → MD-фрагменты для генерации (LLM)
-│   └── render/           # MD-фрагменты → видео + FCPXML (ComfyUI)
-├── projects/             # Папки с проектами (монтируются в контейнеры)
-├── prompt/               # Системные промпты для LLM
-├── RUN.md                # Подробная инструкция по запуску
+├── docker-compose.yml        # Оркестрация шагов конвейера
+├── .env.dist                 # Пример переменных окружения
+├── docker/                   # Docker-образы для каждого этапа
+│   ├── music/                # Анализ структуры mp3 + демикс (AllInOne)
+│   ├── voice/                # Транскрипция аудио → текст с таймкодами (CPU)
+│   ├── prompt/               # Разбиение на сцены (LLM): план границ + описания
+│   └── render/               # MD-фрагменты → видео + FCPXML (ComfyUI)
+├── pipelines/                # Пошаговые сценарии запуска и инструкции
+│   ├── music2video/          # music → voice → prompt → render (+ RUN.md)
+│   └── voice2video/          # voice → prompt → render (+ RUN.md)
+├── projects/                 # Папки с проектами (монтируются в контейнеры)
+│   └── {имя}/                # аудио, music/struct, music/demix, фрагменты, видео
+├── prompt/                   # Альтернативные системные промпты
+│   └── low-details-no-zoom.md
+├── README.md
+├── AGENTS.md               # Руководство для агентов/разработчиков
 └── TODO.md
 ```
 
@@ -50,9 +58,30 @@ docker compose run --rm voice /projects/borzov/borzov.mp3
 
 ### Шаг 3: Разбиение на видеосцены
 
+Системный промпт генерируется скриптом и сохраняется в `{name}-prompt.md`:
+
 ```bash
-docker compose run --rm prompt /projects/borzov/borzov-voice.md
+# для пайплайна с музыкальным анализом (music2video):
+docker compose run --rm prompt python \
+  /app/plan_music.py -o /projects/borzov/borzov-prompt.md \
+  /projects/borzov/music/struct/borzov.json
+
+# для пайплайна без музыки (voice2video):
+docker compose run --rm prompt python \
+  /app/plan_voice.py /projects/borzov/borzov-voice.md \
+  -o /projects/borzov/borzov-prompt.md
 ```
+
+Затем двухэтапная сегментация (план границ → описания сцен):
+
+```bash
+docker compose run --rm prompt python /app/segmentation.py \
+  /projects/borzov/borzov-voice.md \
+  --prompt /projects/borzov/borzov-prompt.md
+```
+
+Или одним скриптом: `./pipelines/music2video/02_prompt.sh borzov`
+(аналогично `./pipelines/voice2video/02_prompt.sh borzov`).
 
 **Результат** в `dir/projects/borzov/`:
 

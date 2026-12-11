@@ -1,0 +1,130 @@
+# Music2Video — pipeline генерации видео с учётом музыкальной схемы
+
+Конвейер состоит из четырёх шагов, каждый запускается в своём Docker-контейнере:
+
+0. **music** — анализ структуры входного mp3, демикс (выделение голоса и инструментов)
+1. **voice** — транскрипция аудиофайла голоса в текст с таймкодами
+2. **prompt** — разбиение транскрипции на видеосцены с промптами для генерации
+3. **render** — генерация изображений и видео через ComfyUI
+
+Все шаги работают с проектами в директории `projects/`:
+
+```bash
+/projects/{имя_проекта}/
+```
+
+**Вход:** аудиофайл (mp3, mp4, wav и т.д.)
+**Выход:**
+- `{basename}-draft.mp4` — собранный черновик видео с наложенным входным аудио
+- `{basename}.fcpxml` — XML для импорта timeline в DaVinchi Resolve или Final Cut Pro
+
+
+## Build
+
+```bash
+docker compose build
+```
+
+---
+
+## Переменные окружения
+
+Перед запуском убедитесь, что `.env` настроен. Пример в `.env.dist`:
+
+```bash
+COMFY_URL=http://192.168.2.70:8188
+OPENAI_BASE_URL=https://litellm.airouter.local:8888/v1
+OPENAI_API_KEY=<ключ>
+OPENAI_MODEL=qwen4
+```
+
+---
+
+## Шаг 0 — music.py: анализ музыкального файла
+
+**Вход:** аудиофайл (mp3, mp4, wav и т.д.)
+**Выход:** дерево файлов в `projects/{basename}/music/`:
+- `demix/htdemucs/{basename}/{bass,drums,other,vocals}.wav` - демикс компоненты
+- `struct/{basename}.json` - музыкальная структура
+
+```bash
+./00_music.sh borzov
+```
+
+---
+
+## Шаг 1 — voice.py: транскрипция вокальной дорожки
+
+**Вход:** аудиофайл `demix/htdemucs/{basename}/vocals.wav` из шага 0
+**Выход:** `{basename}-voice.md` — транскрипция с таймкодами
+
+```bash
+./01_voice.sh borzov
+```
+
+---
+
+## Шаг 2 — segmentation.py: разбиение на сцены
+
+**Вход:** `{basename}-voice.md` — транскрипция с таймкодами
+**Выход:**
+- `{basename}-NNN-prompt-image.md` — промпт для Qwen Image 2.1 Turbo
+- `{basename}-NNN-prompt-video.md` — промпт для LTX-2.5
+
+```bash
+./02_prompt.sh borzov
+```
+
+---
+
+## Шаг 3 — render.py: генерация изображений и видео
+
+**Вход:** папка с MD-файлами сцен (результат шага prompt)
+**Выход:** `.png`, `.mp4` файлы + `borzov-001.png`, `borzov-001.mp4` и др.
+
+```bash
+./03_render.sh borzov
+```
+
+### Режимы
+
+| Режим | Описание |
+|-------|----------|
+| `all` (по умолчанию) | Генерация изображений → видео → черновик |
+| `image` | Только генерация изображений (PNG) |
+| `video` | Только генерация видео (MP4) |
+| `draft` | Генерация draft.mp4 и fcpxml файлов |
+
+Если режим не указан — используется `all` (по умолчанию):
+
+```bash
+# Все генерации (по умолчанию)
+./03_render.sh borzov
+
+# Только изображения
+./03_render.sh borzov image
+
+# Только видео
+./03_render.sh borzov video
+
+# Только черновик
+./03_render.sh borzov draft
+```
+
+---
+
+## Полный flow
+
+```bash
+# 0. (Необязательно) Сегментация музыки
+./00_music.sh borzov
+
+# 1. Транскрибируем аудио
+./01_voice.sh borzov
+
+# 2. Разбиваем на сцены
+./02_prompt.sh borzov
+
+# 3. Генерируем (по умолчанию: image + video + draft)
+./03_render.sh borzov
+```
