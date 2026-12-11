@@ -43,4 +43,3 @@ services:
     volumes:
       - ./projects:/projects
       - ./docker/prompt/app:/app
-      - ./prompt:/app/prompt

@@ -31,6 +31,11 @@ FILE_RE = re.compile(
     r"^(?P<basename>.+)-(?P<num>\d{3})-prompt-(?P<mode>image|video)\.md$"
 )
 
+# LTX генерирует видео чуть короче запрошенной длительности, поэтому
+# всегда запрашиваем с запасом. Излишек подрезается на этапе draft
+# по таймингам таймлайна (_draft).
+DURATION_MARGIN = 0.25
+
 
 def read_prompt(path: Path, mode: str) -> str:
     """Извлекает английский промпт из Markdown-файла."""
@@ -231,7 +236,6 @@ def _draft(folder: Path, basename: str):
         subprocess.run(cmd, check=True, capture_output=True, text=True)
 
         video_segments.append(out)
-        segment_durations.append(dur_on_timeline)
 
     # --- Добавляем padding перед сегментами для учёта offset ---
     padded_segments = []
@@ -706,7 +710,9 @@ def run_video(folder: Path, basename: str, fragments: dict):
             md_path = fragments[number]
             image_name = f"{basename}-{number:03d}.png"
 
-            duration = segment_durations[idx]
+            # +DURATION_MARGIN: LTX недогенерирует, а на монтаже
+            # лишние кадры будут подрезаны под таймлайн в _draft.
+            duration = segment_durations[idx] + DURATION_MARGIN
             prompt = read_prompt(md_path, "video")
 
             print(

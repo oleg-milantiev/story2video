@@ -64,12 +64,19 @@ OPENAI_MODEL=qwen4
 
 ---
 
-## Шаг 2 — segmentation.py: разбиение на сцены
+## Шаг 2 — plan_music.py + visualize.py: сегментация и промпты сцен
 
-**Вход:** `{basename}-voice.md` — транскрипция с таймкодами
+**Вход:** `music/struct/{basename}.json` — музыкальная структура,
+`{basename}-voice.md` — транскрипция с таймкодами
 **Выход:**
+- `{basename}-prompt.md` — системный промпт планирования
+- `{basename}-NNN-segment.md` — сегмент: музыкальные детали и голос
 - `{basename}-NNN-prompt-image.md` — промпт для Qwen Image 2.1 Turbo
 - `{basename}-NNN-prompt-video.md` — промпт для LTX-2.5
+
+`plan_music.py` запрашивает у LLM план границ сегментов (инструмент `plan`,
+валидация и ретраи) и создаёт файлы `*-segment.md`; `visualize.py` описывает
+каждый сегмент с контекстом предыдущего и следующего.
 
 ```bash
 ./02_prompt.sh borzov

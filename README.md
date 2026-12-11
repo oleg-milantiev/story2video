@@ -17,8 +17,6 @@
 │   └── voice2video/          # voice → prompt → render (+ RUN.md)
 ├── projects/                 # Папки с проектами (монтируются в контейнеры)
 │   └── {имя}/                # аудио, music/struct, music/demix, фрагменты, видео
-├── prompt/                   # Альтернативные системные промпты
-│   └── low-details-no-zoom.md
 ├── README.md
 ├── AGENTS.md               # Руководство для агентов/разработчиков
 └── TODO.md
@@ -58,13 +56,16 @@ docker compose run --rm voice /projects/borzov/borzov.mp3
 
 ### Шаг 3: Разбиение на видеосцены
 
-Системный промпт генерируется скриптом и сохраняется в `{name}-prompt.md`:
+Системный промпт генерируется скриптом и сохраняется в `{name}-prompt.md`;
+затем тот же скрипт запрашивает у LLM план границ сегментов и создаёт
+`{name}-NNN-segment.md` (музыкальные детали и голос в сегменте):
 
 ```bash
 # для пайплайна с музыкальным анализом (music2video):
 docker compose run --rm prompt python \
-  /app/plan_music.py -o /projects/borzov/borzov-prompt.md \
-  /projects/borzov/music/struct/borzov.json
+  /app/plan_music.py /projects/borzov/music/struct/borzov.json \
+  -o /projects/borzov/borzov-prompt.md \
+  --voice /projects/borzov/borzov-voice.md
 
 # для пайплайна без музыки (voice2video):
 docker compose run --rm prompt python \
@@ -72,11 +73,12 @@ docker compose run --rm prompt python \
   -o /projects/borzov/borzov-prompt.md
 ```
 
-Затем двухэтапная сегментация (план границ → описания сцен):
+Затем визуализация: каждый `*-segment.md` описывается с контекстом
+предыдущего и следующего сегмента (промпты изображения и видео):
 
 ```bash
-docker compose run --rm prompt python /app/segmentation.py \
-  /projects/borzov/borzov-voice.md \
+docker compose run --rm prompt python /app/visualize.py \
+  /projects/borzov \
   --prompt /projects/borzov/borzov-prompt.md
 ```
 
@@ -87,6 +89,7 @@ docker compose run --rm prompt python /app/segmentation.py \
 
 | Файл | Описание |
 |------|----------|
+| `{name}-001-segment.md` | Сегмент: музыкальные детали и голос (план границ) |
 | `{name}-001-prompt-image.md` | Промпт для Qwen Image 2.1 Turbo (первый кадр) |
 | `{name}-001-prompt-video.md` | Промпт для LTX-2.5 (анимация) |
 | `{name}-002-prompt-image.md` | Следующий фрагмент... |
