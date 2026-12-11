@@ -169,52 +169,18 @@ def pick_voice(voice_lines: list[dict], start: float, end: float) -> str:
     return best
 
 
-def dump_request(
-    debug_dir: Path,
-    filename: str,
-    *,
-    model: str,
-    system_prompt: str,
-    user: str,
-    tools: list[dict],
-) -> None:
-    """Сохраняет запрос к LLM в отладочный MD-файл (для разбора полётов)."""
-    debug_dir.mkdir(parents=True, exist_ok=True)
-    path = debug_dir / filename
-    tool_names = ", ".join(t["function"]["name"] for t in tools)
-    content = (
-        f"# Запрос к LLM: {path.stem}\n\n"
-        f"## Модель\n\n{model}\n\n"
-        f"## Инструменты\n\n{tool_names}\n\n"
-        f"## Системный промпт\n\n{system_prompt}\n\n"
-        f"## Пользовательский запрос\n\n{user}\n"
-    )
-    path.write_text(content, encoding="utf-8")
-
-
 def request_tool(
     client: OpenAI,
     model: str,
     system_prompt: str,
     user: str,
     tools: list[dict],
-    debug_dir: Path | None = None,
-    filename: str | None = None,
 ) -> dict:
     """Один запрос к LLM с обязательным вызовом инструмента.
 
     Возвращает аргументы первого tool-вызова (словарь). Ошибки
     (нет вызова, некорректный JSON) — ValueError для ретрая.
     """
-    if debug_dir is not None and filename is not None:
-        dump_request(
-            debug_dir,
-            filename,
-            model=model,
-            system_prompt=system_prompt,
-            user=user,
-            tools=tools,
-        )
     response = client.chat.completions.create(
         model=model,
         messages=[
@@ -323,7 +289,6 @@ def request_plan(
     client: OpenAI,
     model: str,
     system_prompt: str,
-    debug_dir: Path,
 ) -> list[dict]:
     """План границ сегментов, с ретраями при ошибках валидации
     и монотонности. Если разнообразия так и не добились — детерминированно
@@ -336,8 +301,6 @@ def request_plan(
         try:
             args = request_tool(
                 client, model, system_prompt, user, PLAN_TOOL_SCHEMA,
-                debug_dir=debug_dir,
-                filename=f"plan-attempt-{attempt}.md",
             )
             plan = validate_plan(args)
         except ValueError as exc:

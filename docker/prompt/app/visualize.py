@@ -10,10 +10,6 @@
 текущем. Результат — {basename}-NNN-prompt-image.md и
 {basename}-NNN-prompt-video.md.
 
-Все запросы к LLM (system + user, модель, инструменты) сохраняются
-в отладочную папку {basename}-llm-requests/ рядом с выходными файлами:
-NNN-attempt-N.md — по сегменту.
-
 Требует системный промпт, подготовленный
 docker/prompt/app/plan_music.py или docker/prompt/app/plan_voice.py
 (к нему приклеивается voice.md).
@@ -250,7 +246,6 @@ def request_fragment(
     prev_md: str,
     next_md: str,
     overview_md: str,
-    debug_dir: Path,
 ) -> dict:
     """Описание одного сегмента: общий обзор + предыдущий и следующий."""
     prev_block = prev_md.strip() if prev_md else (
@@ -292,8 +287,6 @@ def request_fragment(
             data = request_tool(
                 client, model, system_prompt, build_user(last_error),
                 TOOL_SCHEMA,
-                debug_dir=debug_dir,
-                filename=f"{number:03d}-attempt-{attempt}.md",
             )
             validate_fragment(data)
         except ValueError as exc:
@@ -367,7 +360,6 @@ def main():
     system_prompt = f"{system_prompt}\n\n{VISUALIZE_TASK}"
 
     client = make_client(args.base_url, args.api_key)
-    debug_dir = folder / f"{basename}-llm-requests"
 
     print(f"Input:  {folder}")
     print(f"Output: {folder}")
@@ -397,7 +389,7 @@ def main():
         )
         data = request_fragment(
             client, args.model, system_prompt, number, total,
-            start, end, current_md, prev_md, next_md, overview_md, debug_dir,
+            start, end, current_md, prev_md, next_md, overview_md,
         )
         voice = pick_voice(voice_lines, start, end)
         write_fragment(folder, basename, number, data, voice=voice)

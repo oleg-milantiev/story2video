@@ -26,14 +26,15 @@
 
 | Путь | Роль |
 |------|------|
-| `docker/prompt/app/plan_music.py` | Из `music/struct/{name}.json` генерирует системный промпт, затем запрашивает у LLM план границ сегментов и создаёт `{name}-NNN-segment.md` (место сегмента в композиции и озвучке + музыкальные детали) и общий обзор `{name}-000-segment.md`. Вызывается в шаге `02_prompt.sh` пайплайна music2video |
+| `docker/prompt/app/plan_music.py` | Из `music/struct/{name}.json` генерирует системный промпт, затем запрашивает у LLM план границ сегментов и создаёт `{name}-NNN-segment.md` (место сегмента в композиции и озвучке + музыкальные детали) и общий обзор `{name}-000-segment.md`. Этап 1 пайплайна music2video (в `02_prompt.sh` сейчас закомментирован). |
 | `docker/prompt/app/plan_voice.py` | Из `{name}-voice.md` без музыкального анализа генерирует промпт, план границ, `{name}-NNN-segment.md` (место сегмента в озвучке) и общий обзор `{name}-000-segment.md`. Вызывается в шаге `02_prompt.sh` пайплайна voice2video |
 | `docker/prompt/app/visualize.py` | Итерируется по `*-segment.md` (общий обзор из `*-000-segment.md` + текущий + контекст предыдущего и следующего) и описывает каждый сегмент: MD-фрагменты сцен с промптами |
-| `docker/prompt/app/llm.py` | Общая библиотека: клиент OpenAI, дампы запросов, разбор voice.md, схема/валидация/ретраи инструмента `plan`, описание пересечения сегмента с голосом |
+| `docker/prompt/app/llm.py` | Общая библиотека: клиент OpenAI, разбор voice.md, схема/валидация/ретраи инструмента `plan` (включая проверку разнообразия длительностей и детерминированный fallback), описание пересечения сегмента с голосом |
 | `docker/voice/voice.py` | faster-whisper: транскрипция вокальной дорожки в `{name}-voice.md` |
-| `docker/render/render.py` | Читает MD-фрагменты, генерирует PNG (Qwen Image 2.1 Turbo) и MP4 (LTX-2.5) через ComfyUI, собирает draft.mp4 и FCPXML |
+| `docker/render/render.py` | Читает MD-фрагменты, генерирует PNG (Qwen Image 2.1 Turbo) и MP4 (LTX-2.5) через ComfyUI, собирает draft.mp4 и FCPXML. Режимы: `all` (по умолчанию), `image`, `video`, `draft` (только монтаж) |
 | `docker/music/` | Образ AllInOne music analyzer (внешний, `olegmilantiev/allinone-music-cpu`) |
-| `docker-compose.yml` | Сервисы `music`, `voice`, `prompt`, `render`; `.env` обязателен (см. `.env.dist`) |
+| `docker-compose.yml` | Сервисы `music`, `voice`, `prompt`, `render` (образы `olegmilantiev/s2v-*` с Docker Hub, локальные сборки — закомментированы); `.env` обязателен (см. `.env.dist`) |
+| `pipelines/*/RUN.md` | Подробные инструкции по запуску пайплайнов |
 
 ## Данные проекта
 
@@ -60,7 +61,11 @@ projects/{name}/
    - `plan` — этап 1: план границ `{segments: [{start, end}]}`, без
      описаний; выполняет `request_plan()` в `llm.py` (вызывается из
      `plan_music.py` / `plan_voice.py`); результат — файлы
-     `{basename}-NNN-segment.md`, общий обзор — `{basename}-000-segment.md`;
+     `{basename}-NNN-segment.md`, общий обзор — `{basename}-000-segment.md`.
+     План проверяется на валидность и разнообразие длительностей
+     (монотонный план — не более `MAX_UNIFORM_RATIO` сегментов почти
+     одинаковой длины); после исчерпания ретраев соседние одинаковые
+     сегменты объединяются детерминированно (`merge_uniform_segments`);
    - `fragment` — этап 2: описание одного сегмента, поля
      `start, end, inote, iprompt, vnote, vprompt`. Границы сегмента
      диктует segment.md — модель их перезаписывает.
@@ -101,11 +106,12 @@ projects/{name}/
 ## Проверка изменений
 
 - `docker/prompt/app/plan_music.py` и `plan_voice.py` можно запускать
-  локально без Docker в режиме только промпта: `python3
-  docker/prompt/app/plan_music.py projects/{name}/music/struct/{name}.json
-  -o /tmp/prompt.md --prompt-only` (импорт openai ленивый, модуль не
-  нужен). С сегментацией (`--prompt-only` не задан) — только через
-  `docker compose run` (нужен доступ к LLM).
+  локально без Docker в режиме только промпта:
+  `python3 docker/prompt/app/plan_music.py projects/{name}/music/struct/{name}.json -o /tmp/prompt.md --prompt-only`
+  или `python3 docker/prompt/app/plan_voice.py projects/{name}/{name}-voice.md -o /tmp/prompt.md --prompt-only`
+  (импорт openai ленивый, модуль не нужен). С сегментацией
+  (`--prompt-only` не задан) — только через `docker compose run`
+  (нужен доступ к LLM).
 - Остальные шаги — только через `docker compose run` (нужны образы,
   GPU/ComfyUI, `.env`).
 - Репозиторий не содержит тестов; проверка — прогон пайплайна на
@@ -120,6 +126,17 @@ projects/{name}/
 - Дефолтный тайм-аут OpenAI SDK — 600 с на попытку (`max_retries=2`);
   при долгой генерации это может резать запрос. Явный `timeout` клиенту
   не передаётся.
+- В `pipelines/music2video/02_prompt.sh` вызов этапа 1
+  (`plan_music.py`) сейчас закомментирован — скрипт выполняет только
+  этап 2 (`visualize.py`); этап 1 запускается отдельно.
+- LLM-эндпоинт задаётся `OPENAI_BASE_URL` в `.env` (сейчас
+  `litellm.okkam.group:8888`); для сервиса `prompt` в
+  `docker-compose.yml` прописан `extra_hosts`
+  `litellm.okkam.group:192.168.2.70` — без него контейнер не резолвит
+  хост.
+- LTX недогенерирует видео чуть короче запрошенной длительности,
+  поэтому видео генерируется с запасом (`DURATION_MARGIN`), а излишек
+  подрезается на этапе `_draft` по таймингам таймлайна.
 - `pipelines/music2video/01_voice.sh` перекладывает результат
   транскрипции в корень проекта — пути захардкожены относительно `$1`.
 - Образ music analyzer тянет большой torch; при изменениях в

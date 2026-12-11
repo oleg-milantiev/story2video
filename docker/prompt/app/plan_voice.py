@@ -173,9 +173,8 @@ def run_segmentation(
     # (секция ТРАНСКРИПЦИЯ ПЕСНИ должна оставаться последней).
     system_prompt = f"{prompt}\n\n{voice_md}"
     client = make_client(base_url, api_key)
-    debug_dir = folder / f"{basename}-llm-requests"
 
-    plan = request_plan(client, model, system_prompt, debug_dir)
+    plan = request_plan(client, model, system_prompt)
 
     # Файл общего описания: полный обзор озвучки (000-segment.md).
     overview_path = folder / f"{basename}-000-segment.md"
