@@ -588,7 +588,7 @@ def _make_fcpxml(mp4_files: list[Path], durations: list[float], starts: list[flo
 """
 
 
-def run_image(folder: Path, basename: str, fragments: dict):
+def run_image(folder: Path, basename: str, fragments: dict, seed: int | None = None):
     """Генерирует изображения для всех фрагментов через ComfyUI."""
 
     client = ComfyClient()
@@ -620,6 +620,7 @@ def run_image(folder: Path, basename: str, fragments: dict):
             result = adapter.generate(
                 prompt=prompt,
                 client=client,
+                seed=seed,
                 output_path=str(image_path),
             )
 
@@ -630,7 +631,7 @@ def run_image(folder: Path, basename: str, fragments: dict):
     finally:
         client.close()
 
-def run_video(folder: Path, basename: str, fragments: dict):
+def run_video(folder: Path, basename: str, fragments: dict, seed: int | None = None):
     """Генерирует видео для всех фрагментов."""
 
     client = ComfyClient()
@@ -726,6 +727,7 @@ def run_video(folder: Path, basename: str, fragments: dict):
                 client=client,
                 duration=duration,
                 fps=fps,
+                seed=seed,
                 output_path=str(video_path),
             )
 
@@ -757,6 +759,13 @@ def main():
         help="Режим генерации: all (по умолчанию), image, video или draft.",
     )
 
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=None,
+        help="Seed для генератора картинок/видео (необязательно).",
+    )
+
     args = parser.parse_args()
 
     folder = args.folder.resolve()
@@ -774,13 +783,13 @@ def main():
         img_basename, img_fragments = discover_fragments(
             folder, "image"
         )
-        run_image(folder, img_basename, img_fragments)
+        run_image(folder, img_basename, img_fragments, seed=args.seed)
 
         # Video-фрагменты
         vid_basename, vid_fragments = discover_fragments(
             folder, "video"
         )
-        run_video(folder, vid_basename, vid_fragments)
+        run_video(folder, vid_basename, vid_fragments, seed=args.seed)
 
         # Draft
         _draft(folder, img_basename)
@@ -813,9 +822,9 @@ def main():
             )
 
         if args.mode == "image":
-            run_image(folder, basename, fragments)
+            run_image(folder, basename, fragments, seed=args.seed)
         else:
-            run_video(folder, basename, fragments)
+            run_video(folder, basename, fragments, seed=args.seed)
 
 
 if __name__ == "__main__":

@@ -14,6 +14,7 @@
 
 import asyncio
 
+from textual import work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
@@ -135,16 +136,20 @@ class TuiApp(App):
             # Промпты: перед запуском спрашиваем стилизацию ролика
             # (модалка с TextArea); отмена — запуск не выполняется
             if action_id == "prompts":
-                await self.prompt_style()
+                self.prompt_style()
                 return
             await self.start_action(action_id)
 
+    @work
     async def prompt_style(self) -> None:
         """Запросить стилизацию у пользователя и запустить промпты.
 
         Текст сохраняется в артефакт проекта {name}-style.md (его
         подхватывает build_prompts_command через --style); пустой текст
         удаляет файл. Отмена в диалоге — никакого запуска.
+
+        Работает как worker: push_screen_wait с wait_for_dismiss
+        требует worker-контекст (Textual 8.x).
         """
         name = self._current_project
         if not name:
@@ -164,6 +169,13 @@ class TuiApp(App):
             style_path.write_text(text.strip() + "\n", encoding="utf-8")
         else:
             style_path.unlink(missing_ok=True)
+        # Обновить карточку сразу: строка «Стилизация ролика» в таблице
+        # должна показать новый артефакт не дожидаясь завершения процесса
+        projects: ListView = self.query_one("#projects", ListView)
+        for item in projects.children:
+            if str(item.name) == name:
+                await self.show_project(item)
+                break
         await self.start_action("prompts")
 
     async def start_action(self, action_id: str) -> None:

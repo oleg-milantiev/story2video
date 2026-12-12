@@ -31,7 +31,7 @@
 | `docker/prompt/app/visualize.py` | Итерируется по `*-segment.md` (общий обзор из `*-000-segment.md` + текущий + контекст предыдущего и следующего) и описывает каждый сегмент: MD-фрагменты сцен с промптами. Необязательный `--style` — файл стилизации, добавляемый в системный промпт разделом `# Стилизация ролика` |
 | `docker/prompt/app/llm.py` | Общая библиотека: клиент OpenAI, разбор voice.md, схема/валидация/ретраи инструмента `plan` (включая проверку разнообразия длительностей и детерминированный fallback), описание пересечения сегмента с голосом |
 | `docker/voice/voice.py` | faster-whisper: транскрипция вокальной дорожки в `{name}-voice.md` |
-| `docker/render/render.py` | Читает MD-фрагменты, генерирует PNG (Qwen Image 2.1 Turbo) и MP4 (LTX-2.5) через ComfyUI, собирает draft.mp4 и FCPXML. Режимы: `all` (по умолчанию), `image`, `video`, `draft` (только монтаж) |
+| `docker/render/render.py` | Читает MD-фрагменты, генерирует PNG (Qwen Image 2.1 Turbo) и MP4 (LTX-2.5) через ComfyUI, собирает draft.mp4 и FCPXML. Режимы: `all` (по умолчанию), `image`, `video`, `draft` (только монтаж). Необязательный `--seed` (int) — фиксирует seed генератора картинок/видео в режимах `image` и `video` (и в `all`) |
 | `docker/music/` | Образ AllInOne music analyzer (внешний, `olegmilantiev/allinone-music-cpu`) |
 | `docker/tui/app/app.py` | TUI-приложение на Textual (заглушка, интерфейс в разработке); хоткей выхода — `Ctrl+Q` (привязан в `BINDINGS`, отображается в `Footer`) |
 | `docker-compose.yml` | Сервисы `music`, `voice`, `prompt`, `render`, `tui` (образы `olegmilantiev/s2v-*` с Docker Hub, локальные сборки — закомментированы); `.env` обязателен (см. `.env.dist`) |

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import copy
 import json
+import random
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Union
@@ -100,6 +101,17 @@ class WorkflowResult:
 # ------------------------------------------------------------------
 
 
+def resolve_seed(seed: Optional[int]) -> int:
+    """Если seed не задан — возвращает случайный int.
+
+    Иначе в ноде RandomNoise остаётся зашитый в JSON workflow seed,
+    поэтому всегда выставляем результат этой функции.
+    """
+    if seed is None:
+        return random.randint(0, 2**32 - 1)
+    return seed
+
+
 def _upload_one(
     filepath: Union[str, Path],
     client: "ComfyClient",
@@ -138,10 +150,14 @@ _QWEN_T2I_NO_THINK = "image_qwen_image_2_1_turbo_t2i-no-think.json"
 _QWEN_EDIT = "image_qwen_image_2_1_turbo_image_edit.json"
 
 # ComfySwitchNode that routes prompt:
-#   switch=true  → TextGenerate (thinking)
+#   switch=true  → TextGenerate (thinking) — режим по умолчанию
 #   switch=false → on_false = direct prompt
 _QWEN_PROMPT_SWITCH = "459:474"
 _QWEN_PROMPT_SWITCH_FIELD = "switch"
+
+# TextGenerate — узел улучшения промпта (thinking-режим)
+_QWEN_TEXTGEN = "459:471"
+_QWEN_TEXTGEN_PROMPT_FIELD = "prompt"
 
 # ResolutionSelector
 _QWEN_RESOLUTION = "13"
@@ -160,8 +176,13 @@ class QwenT2IAdapter:
 
     Workflow: ``image_qwen_image_2_1_turbo_t2i.json``
 
+    Uses the thinking mode: the prompt is fed into TextGenerate (node
+    ``459:471``), which improves it before image generation. For an
+    unimproved prompt use :class:`QwenT2INoThinkAdapter`.
+
     Adjustable inputs:
-    - Node ``459:474`` (ComfySwitchNode) — ``switch=false`` + ``on_false``.
+    - Node ``459:471`` (TextGenerate) ``prompt`` — исходный промпт,
+      switch ``459:474`` остаётся включённым (thinking).
     - Node ``13`` (ResolutionSelector) ``aspect_ratio``.
     - Node ``459:488`` (RandomNoise) ``noise_seed``.
     """
@@ -181,15 +202,16 @@ class QwenT2IAdapter:
     ) -> WorkflowResult:
         workflow = load_workflow(self.WORKFLOW)
 
-        # Bypass TextGenerate (thinking mode)
-        set_node_input(workflow, _QWEN_PROMPT_SWITCH, _QWEN_PROMPT_SWITCH_FIELD, False)
-        set_node_input(workflow, _QWEN_PROMPT_SWITCH, "on_false", prompt)
+        # Thinking-режим: switch=true → TextGenerate улучшает промпт.
+        # Промпт без улучшения — это QwenT2INoThinkAdapter (switch=false).
+        set_node_input(workflow, _QWEN_PROMPT_SWITCH, _QWEN_PROMPT_SWITCH_FIELD, True)
+        set_node_input(workflow, _QWEN_TEXTGEN, _QWEN_TEXTGEN_PROMPT_FIELD, prompt,
+                       workflow_name=self.WORKFLOW)
 
         set_node_input(workflow, _QWEN_RESOLUTION, "aspect_ratio",
                        self.ASPECT_V if portrait else self.ASPECT_H)
 
-        if seed is not None:
-            set_node_input(workflow, _QWEN_SEED, "noise_seed", seed)
+        set_node_input(workflow, _QWEN_SEED, "noise_seed", resolve_seed(seed))
 
         gen_result = client.generate(workflow, max_wait=max_wait)
         out_path, size = _download_first_image(client, gen_result, output_path)
@@ -207,7 +229,8 @@ class QwenT2INoThinkAdapter(QwenT2IAdapter):
 
     Workflow: ``image_qwen_image_2_1_turbo_t2i-no-think.json``
 
-    Same node layout as the thinking variant.
+    Same node layout as the thinking variant, но switch выключен:
+    промпт идёт напрямую, без улучшения через TextGenerate.
     """
 
     WORKFLOW = _QWEN_T2I_NO_THINK
@@ -225,13 +248,13 @@ class QwenT2INoThinkAdapter(QwenT2IAdapter):
     ) -> WorkflowResult:
         workflow = load_workflow(self.WORKFLOW)
 
+        # No-think: switch=false → промпт напрямую, без TextGenerate
         set_node_input(workflow, _QWEN_PROMPT_SWITCH, _QWEN_PROMPT_SWITCH_FIELD, False)
         set_node_input(workflow, _QWEN_PROMPT_SWITCH, "on_false", prompt)
         set_node_input(workflow, _QWEN_RESOLUTION, "aspect_ratio",
                        self.ASPECT_V if portrait else self.ASPECT_H)
 
-        if seed is not None:
-            set_node_input(workflow, _QWEN_SEED, "noise_seed", seed)
+        set_node_input(workflow, _QWEN_SEED, "noise_seed", resolve_seed(seed))
 
         gen_result = client.generate(workflow, max_wait=max_wait)
         out_path, size = _download_first_image(client, gen_result, output_path)
@@ -293,12 +316,8 @@ class QwenEditAdapter:
         # Prompt
         set_node_input(workflow, self.PROMPT_SWITCH, "on_false", prompt)
 
-        # Seed (random by default)
-        import random
-        if seed is not None:
-            set_node_input(workflow, "459:504", "noise_seed", seed)
-        else:
-            set_node_input(workflow, "459:504", "noise_seed", random.randint(0, 2**32 - 1))
+        # Seed (случайный, если не задан)
+        set_node_input(workflow, "459:504", "noise_seed", resolve_seed(seed))
 
         # Upload images and wire into LoadImage + TextEncodeQwenImage21 + BatchImagesNode
         base_id = self._next_free_id(workflow)

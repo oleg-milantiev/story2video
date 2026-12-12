@@ -108,6 +108,18 @@ OPENAI_MODEL=qwen4
 ./03_render.sh borzov draft
 ```
 
+### Seed
+
+Необязательная опция `--seed N` фиксирует seed генератора картинок/видео
+(в режимах `image` и `video`, а также в `all`):
+
+```bash
+./03_render.sh borzov image --seed 42
+./03_render.sh borzov video --seed 42
+```
+
+Без `--seed` используется случайный seed на каждый фрагмент.
+
 ---
 
 ## Полный flow

@@ -144,17 +144,17 @@ def build_rows(state: dict) -> list[tuple[str, str]]:
             f"{OK} {name}-prompt.md" if state["prompt"] else f"{FAIL} {name}-prompt.md",
         ),
         (
-            "Стилизация ролика",
-            # Необязательный артефакт: отсутствие — не ошибка
-            f"{OK} {name}-style.md" if state["style"] else "[dim]не задана[/dim]",
-        ),
-        (
             "Обзор сегментов",
             f"{OK} {name}-000-segment.md" if state["overview"] else f"{FAIL} {name}-000-segment.md",
         ),
         (
             "Описание сегментов",
             f"{OK} {state['seg_count']} шт." if state["seg_count"] else f"{FAIL} 0 шт.",
+        ),
+        (
+            "Стилизация ролика",
+            # Необязательный артефакт: отсутствие — не ошибка
+            f"{OK} {name}-style.md" if state["style"] else "[dim]не задана[/dim]",
         ),
         ("Промпты сцен", prompts_status),
         ("Рендер (png+mp4)", render_status),

@@ -32,6 +32,7 @@ from comfy.workflow import (
     WorkflowResult,
     load_workflow,
     set_node_input,
+    resolve_seed,
     _upload_one,
     _download_first_image,
 )
@@ -85,8 +86,7 @@ class LTXT2VAdapter:
         set_node_input(workflow, self.ASPECT_NODE, "aspect_ratio",
                        self.ASPECT_V if portrait else self.ASPECT_H, workflow_name=self.WORKFLOW)
 
-        if seed is not None:
-            set_node_input(workflow, _T2V_SEED, "noise_seed", seed, workflow_name=self.WORKFLOW)
+        set_node_input(workflow, _T2V_SEED, "noise_seed", resolve_seed(seed), workflow_name=self.WORKFLOW)
 
         gen_result = client.generate(workflow, max_wait=max_wait)
         if not gen_result.video_refs:
@@ -161,8 +161,7 @@ class LTXI2VAdapter:
         set_node_input(workflow, self.ASPECT_NODE, "aspect_ratio",
                        self.ASPECT_V if portrait else self.ASPECT_H, workflow_name=self.WORKFLOW)
 
-        if seed is not None:
-            set_node_input(workflow, _I2V_SEED, "noise_seed", seed, workflow_name=self.WORKFLOW)
+        set_node_input(workflow, _I2V_SEED, "noise_seed", resolve_seed(seed), workflow_name=self.WORKFLOW)
 
         gen_result = client.generate(workflow, max_wait=max_wait)
         if not gen_result.video_refs:
@@ -273,8 +272,7 @@ class LTXFLF2VAdapter:
         set_node_input(workflow, _FLF2V_PROMPT, "value", prompt, workflow_name=self.WORKFLOW)
         set_node_input(workflow, _FLF2V_DURATION, "value", _duration_to_frames(duration, fps), workflow_name=self.WORKFLOW)
         set_node_input(workflow, _FLF2V_FPS, "value", fps, workflow_name=self.WORKFLOW)
-        if seed is not None:
-            set_node_input(workflow, _FLF2V_SEED, "noise_seed", seed, workflow_name=self.WORKFLOW)
+        set_node_input(workflow, _FLF2V_SEED, "noise_seed", resolve_seed(seed), workflow_name=self.WORKFLOW)
 
         # Wire images into the two LoadImage nodes
         # Position 0 (sorted) = start frame → node 31
