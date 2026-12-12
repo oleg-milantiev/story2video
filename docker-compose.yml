@@ -58,3 +58,5 @@ services:
     volumes:
       - ./projects:/projects
       - ./docker/tui/app:/app
+      # docker.sock — управление запуском других контейнеров из TUI
+      - /var/run/docker.sock:/var/run/docker.sock
