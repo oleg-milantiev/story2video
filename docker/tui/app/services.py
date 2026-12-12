@@ -10,6 +10,7 @@ import os
 import requests
 from textual import work
 from textual.app import ComposeResult
+from textual.css.query import NoMatches
 from textual.widgets import Footer, Label
 
 from project import FAIL, OK
@@ -52,16 +53,24 @@ async def check_services(app) -> None:
     обновления: Footer пересобирает содержимое, когда биндинги
     готовы, и ранняя ссылка может устареть.
     """
-    services: Label = app.query_one("#services", Label)
+    try:
+        services: Label = app.query_one("#services", Label)
+    except NoMatches:
+        # приложение уже закрывается — обновлять нечего
+        return
     services.update("LLM … Comfy …")
     llm_ok, comfy_ok = await asyncio.gather(
         asyncio.to_thread(check_llm),
         asyncio.to_thread(check_comfy),
     )
-    # повторный запрос: за время ожидания дерево могло пересобраться
-    app.query_one("#services", Label).update(
-        f"LLM {OK if llm_ok else FAIL}  Comfy {OK if comfy_ok else FAIL}"
-    )
+    # повторный запрос: за время ожидания дерево могло пересобраться,
+    # а при выходе приложения — быть уже уничтожено (NoMatches)
+    try:
+        app.query_one("#services", Label).update(
+            f"LLM {OK if llm_ok else FAIL}  Comfy {OK if comfy_ok else FAIL}"
+        )
+    except NoMatches:
+        pass
 
 
 class StatusFooter(Footer):
