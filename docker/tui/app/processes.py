@@ -16,6 +16,9 @@ from typing import Awaitable, Callable
 
 from project import FAIL, OK
 
+# Тип колбэка завершения: receives ProcessInfo
+FinishedCallback = Callable[["ProcessInfo"], Awaitable[None]]
+
 # Корень репозитория на хосте (выставляет run.sh через S2V_ROOT):
 # он же смонтирован в контейнер по тому же пути — там лежит
 # docker-compose.yml и .env для вложенного `docker compose run`
@@ -50,11 +53,11 @@ class ProcessInfo:
 class ProcessRegistry:
     """Реестр процессов: запуск, наблюдение, лок действий, отрисовка.
 
-    on_finished(project) вызывается после завершения любого процесса —
+    on_finished(info) вызывается после завершения любого процесса —
     приложение использует его, чтобы обновить карточку проекта.
     """
 
-    def __init__(self, on_finished: Callable[[str], Awaitable[None]] | None = None) -> None:
+    def __init__(self, on_finished: FinishedCallback | None = None) -> None:
         self._processes: dict[str, ProcessInfo] = {}
         self._on_finished = on_finished
 
@@ -74,13 +77,15 @@ class ProcessRegistry:
         return sorted(self._processes.values(), key=lambda p: p.started, reverse=True)
 
     async def start(
-        self, project: str, action: str, label: str, command: list[str]
+        self, project: str, action: str, label: str, command: list[str] | str
     ) -> ProcessInfo:
         """Запустить команду как docker compose процесс и следить за ней.
 
-        Возвращает ProcessInfo; при ошибке запуска exit_code = -1,
-        подробности — в output.
+        command — список аргументов или строка (обёрнута в sh -c,
+        поддерживает && и пайпы). Возвращает ProcessInfo; при ошибке
+        запуска exit_code = -1, подробности — в output.
         """
+        argv = ["sh", "-c", command] if isinstance(command, str) else command
         info = ProcessInfo(
             id=uuid.uuid4().hex[:8],
             project=project,
@@ -90,7 +95,7 @@ class ProcessRegistry:
         self._processes[info.id] = info
         try:
             info.process = await asyncio.create_subprocess_exec(
-                *command,
+                *argv,
                 cwd=str(REPO_ROOT),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
@@ -110,4 +115,4 @@ class ProcessRegistry:
                 info.output.append(raw.decode("utf-8", errors="replace").rstrip())
         info.exit_code = await info.process.wait()
         if self._on_finished is not None:
-            await self._on_finished(info.project)
+            await self._on_finished(info)

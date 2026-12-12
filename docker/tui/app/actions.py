@@ -16,12 +16,13 @@ from project import PROJECTS_DIR
 class ActionHandler:
     """Обработчик действия конвейера: надпись и построение команды.
 
-    build_command(state) -> список аргументов команды или None,
-    если условия не выполнены / действие ещё не реализовано.
+    build_command(state) -> список аргументов команды, строку (для sh -c,
+    поддерживает &&) или None, если условия не выполнены / действие
+    ещё не реализовано.
     """
 
     label: str
-    build_command: Callable[[dict], list[str] | None]
+    build_command: Callable[[dict], list[str] | str | None]
 
 
 def build_segment_command(state: dict) -> list[str] | None:
@@ -47,6 +48,23 @@ def build_segment_command(state: dict) -> list[str] | None:
     ]
 
 
+def build_music_command(state: dict) -> list[str] | None:
+    """Команда анализа музыки: allin1 (структура + демикс с сохранением.
+
+    Нужено входное аудио.
+    """
+    if not state["audio"]:
+        return None
+    name = state["name"]
+    return [
+        "docker", "compose", "run", "--rm", "music",
+        "allin1", f"/projects/{name}/{name}.mp3",
+        "--out-dir", f"/projects/{name}/music/struct",
+        "--keep-byproducts",
+        "--demix-dir", f"/projects/{name}/music/demix",
+    ]
+
+
 def build_prompts_command(state: dict) -> list[str] | None:
     """Команда генерации промптов сцен: visualize.py (без ветвления).
 
@@ -62,9 +80,61 @@ def build_prompts_command(state: dict) -> list[str] | None:
     ]
 
 
+def build_voice_command(state: dict) -> list[str] | str | None:
+    """Команда транскрипции: от вокальной дорожки или от исходного аудио.
+
+    Если есть демикс (vocals.wav) — транскрибируем вокал и перекладываем
+    результат ({basename}-voice.md рядом с входным файлом) в корень проекта;
+    иначе транскрибируем mp3 (результат сразу {name}-voice.md в корне).
+    """
+    if not (state["vocals"] or state["audio"]):
+        return None
+    name = state["name"]
+    if state["vocals"]:
+        # внутри контейнера tui /projects — тот же bind-mount, что и на хосте
+        return (
+            f"docker compose run --rm voice /projects/{name}/music/demix/htdemucs/{name}/vocals.wav"
+            f" && mv /projects/{name}/music/demix/htdemucs/{name}/vocals-voice.md"
+            f" /projects/{name}/{name}-voice.md"
+        )
+    return [
+        "docker", "compose", "run", "--rm", "voice", f"/projects/{name}/{name}.mp3",
+    ]
+
+
+def build_render_command(state: dict) -> list[str] | None:
+    """Команда рендера: render.py по папке проекта (без ветвления).
+
+    Нужны описания сегментов и промпты сцен для всех сегментов.
+    """
+    if not (state["seg_count"] and state["missing_prompts"] == 0):
+        return None
+    name = state["name"]
+    return [
+        "docker", "compose", "run", "--rm", "render", f"/projects/{name}",
+    ]
+
+
+def build_assemble_command(state: dict) -> list[str] | None:
+    """Команда сборки: render.py в режиме draft (только монтаж).
+
+    Нужны полный рендер сегментов и аудио (звук таймлайна берётся из mp3).
+    """
+    if not (state["audio"] and state["seg_count"] and state["missing_render"] == 0):
+        return None
+    name = state["name"]
+    return [
+        "docker", "compose", "run", "--rm", "render", f"/projects/{name}", "draft",
+    ]
+
+
 ACTION_HANDLERS: dict[str, ActionHandler] = {
+    "music": ActionHandler(label="Анализ\nМузыки", build_command=build_music_command),
+    "voice": ActionHandler(label="Транскрипция", build_command=build_voice_command),
     "segment": ActionHandler(label="Сегментация", build_command=build_segment_command),
     "prompts": ActionHandler(label="Промпты", build_command=build_prompts_command),
+    "render": ActionHandler(label="Рендер", build_command=build_render_command),
+    "assemble": ActionHandler(label="Сборка", build_command=build_assemble_command),
 }
 
 

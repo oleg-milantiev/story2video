@@ -165,16 +165,28 @@ class TuiApp(App):
         info = await self._procs.start(project_name, action_id, handler.label, command)
         self.refresh_processes()
         if info.exit_code == -1:
-            self.notify(f"{project_name}: {info.output[-1] if info.output else 'ошибка запуска'}")
+            self.notify(
+                f"✘ {project_name}: {handler.label.replace(chr(10), ' ')} — "
+                f"{info.output[-1] if info.output else 'ошибка запуска'}",
+                severity="error",
+            )
+        else:
+            self.notify(f"▶ Старт: {project_name} · {handler.label.replace(chr(10), ' ')}")
 
-    async def _on_process_finished(self, project_name: str) -> None:
-        """Процесс завершился: обновить панель и, если проект открыт, карточку."""
+    async def _on_process_finished(self, info) -> None:
+        """Процесс завершился: уведомление, панель, и если проект открыт — карточку."""
+        label = info.label.replace(chr(10), " ")
+        mark = "✔" if info.exit_code == 0 else "✘"
+        self.notify(
+            f"{mark} Завершено: {info.project} · {label} (код {info.exit_code})",
+            severity="error" if info.exit_code != 0 else "information",
+        )
         self.refresh_processes()
-        if self._current_project != project_name:
+        if self._current_project != info.project:
             return
         projects: ListView = self.query_one("#projects", ListView)
         for item in projects.children:
-            if str(item.name) == project_name:
+            if str(item.name) == info.project:
                 await self.show_project(item)
                 break
 
