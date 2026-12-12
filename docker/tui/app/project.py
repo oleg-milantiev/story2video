@@ -92,6 +92,7 @@ def analyze_project(base: Path) -> dict:
         "vocals": has(f"music/demix/htdemucs/{name}/vocals.wav"),
         "voice": has(f"{name}-voice.md"),
         "prompt": has(f"{name}-prompt.md"),
+        "style": has(f"{name}-style.md"),
         "overview": has(f"{name}-000-segment.md"),
         "seg_count": len(seg_nums),
         "missing_prompts": missing_prompts,
@@ -141,6 +142,11 @@ def build_rows(state: dict) -> list[tuple[str, str]]:
         (
             "Системный промпт",
             f"{OK} {name}-prompt.md" if state["prompt"] else f"{FAIL} {name}-prompt.md",
+        ),
+        (
+            "Стилизация ролика",
+            # Необязательный артефакт: отсутствие — не ошибка
+            f"{OK} {name}-style.md" if state["style"] else "[dim]не задана[/dim]",
         ),
         (
             "Обзор сегментов",

@@ -20,6 +20,7 @@ from textual.containers import Horizontal, Vertical
 from textual.widgets import Button, DataTable, Label, ListItem, ListView
 
 from actions import ACTION_HANDLERS, COMFY_ACTIONS, LLM_ACTIONS, project_dir
+from dialogs import StyleDialog
 from processes import ProcessRegistry, REPO_ROOT
 from project import PROJECTS_DIR, analyze_project, build_rows, pipeline_buttons
 from services import SERVICE_CHECK_INTERVAL, StatusFooter, check_comfy, check_llm, check_services
@@ -131,7 +132,39 @@ class TuiApp(App):
             return
         if event.button.id and event.button.id.startswith("action-"):
             action_id = event.button.id[len("action-"):]
+            # Промпты: перед запуском спрашиваем стилизацию ролика
+            # (модалка с TextArea); отмена — запуск не выполняется
+            if action_id == "prompts":
+                await self.prompt_style()
+                return
             await self.start_action(action_id)
+
+    async def prompt_style(self) -> None:
+        """Запросить стилизацию у пользователя и запустить промпты.
+
+        Текст сохраняется в артефакт проекта {name}-style.md (его
+        подхватывает build_prompts_command через --style); пустой текст
+        удаляет файл. Отмена в диалоге — никакого запуска.
+        """
+        name = self._current_project
+        if not name:
+            self.notify("Проект не выбран")
+            return
+        style_path = project_dir(name) / f"{name}-style.md"
+        initial = ""
+        if style_path.is_file():
+            try:
+                initial = style_path.read_text(encoding="utf-8")
+            except OSError:
+                initial = ""
+        text = await self.push_screen_wait(StyleDialog(name, initial))
+        if text is None:
+            return  # Отмена — не запускаем
+        if text.strip():
+            style_path.write_text(text.strip() + "\n", encoding="utf-8")
+        else:
+            style_path.unlink(missing_ok=True)
+        await self.start_action("prompts")
 
     async def start_action(self, action_id: str) -> None:
         """Запустить действие конвейера для текущего проекта.

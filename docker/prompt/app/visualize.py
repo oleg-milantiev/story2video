@@ -12,7 +12,9 @@
 
 Требует системный промпт, подготовленный
 docker/prompt/app/plan_music.py или docker/prompt/app/plan_voice.py
-(к нему приклеивается voice.md).
+(к нему приклеивается voice.md). Необязательный --style — файл
+стилизации: его содержимое добавляется в системный промпт разделом
+«# Стилизация ролика» (между voice.md и VISUALIZE_TASK).
 """
 
 import argparse
@@ -319,6 +321,14 @@ def main():
         help="Файл системного промпта (.md).",
     )
     parser.add_argument(
+        "--style", "-s", type=Path,
+        help=(
+            "Файл стилизации ролика (.md). Если задан, в системный промпт "
+            "добавляется раздел «# Стилизация ролика» (между системным "
+            "промптом и заданием визуализации)."
+        ),
+    )
+    parser.add_argument(
         "--voice", type=Path,
         help="Файл озвучки voice.md (по умолчанию {folder}/{basename}-voice.md).",
     )
@@ -340,6 +350,13 @@ def main():
     if not prompt_path.is_file():
         parser.error(f"Файл не найден: {prompt_path}")
 
+    style_md = ""
+    if args.style:
+        style_path = args.style.resolve()
+        if not style_path.is_file():
+            parser.error(f"Файл не найден: {style_path}")
+        style_md = style_path.read_text(encoding="utf-8").strip()
+
     basename, segments, overview_md = discover_segments(folder)
 
     voice_path = args.voice or folder / f"{basename}-voice.md"
@@ -355,6 +372,10 @@ def main():
     system_prompt = prompt_path.read_text(encoding="utf-8").strip()
     if voice_md:
         system_prompt = f"{system_prompt}\n\n{voice_md}"
+    # Раздел стилизации — между системным промптом (+voice.md) и задачей
+    # визуализации; добавляется только если --style задан и файл не пуст.
+    if style_md:
+        system_prompt = f"{system_prompt}\n\n# Стилизация ролика\n\n{style_md}"
     # Для этапа описания к системному промпту добавляется задача
     # визуализации — уже ПОСЛЕ voice.md.
     system_prompt = f"{system_prompt}\n\n{VISUALIZE_TASK}"
