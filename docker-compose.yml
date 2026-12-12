@@ -43,3 +43,18 @@ services:
     volumes:
       - ./projects:/projects
       - ./docker/prompt/app:/app
+
+  tui:
+#    build:
+#      context: docker/tui
+#      dockerfile: Dockerfile
+    image: olegmilantiev/s2v-tui:latest
+    tty: true
+    stdin_open: true
+    extra_hosts:
+      - "litellm.okkam.group:192.168.2.70"
+    env_file:
+      - .env
+    volumes:
+      - ./projects:/projects
+      - ./docker/tui/app:/app

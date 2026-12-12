@@ -33,8 +33,10 @@
 | `docker/voice/voice.py` | faster-whisper: транскрипция вокальной дорожки в `{name}-voice.md` |
 | `docker/render/render.py` | Читает MD-фрагменты, генерирует PNG (Qwen Image 2.1 Turbo) и MP4 (LTX-2.5) через ComfyUI, собирает draft.mp4 и FCPXML. Режимы: `all` (по умолчанию), `image`, `video`, `draft` (только монтаж) |
 | `docker/music/` | Образ AllInOne music analyzer (внешний, `olegmilantiev/allinone-music-cpu`) |
-| `docker-compose.yml` | Сервисы `music`, `voice`, `prompt`, `render` (образы `olegmilantiev/s2v-*` с Docker Hub, локальные сборки — закомментированы); `.env` обязателен (см. `.env.dist`) |
+| `docker/tui/app/app.py` | TUI-приложение на Textual (заглушка, интерфейс в разработке); хоткей выхода — `Ctrl+Q` (привязан в `BINDINGS`, отображается в `Footer`) |
+| `docker-compose.yml` | Сервисы `music`, `voice`, `prompt`, `render`, `tui` (образы `olegmilantiev/s2v-*` с Docker Hub, локальные сборки — закомментированы); `.env` обязателен (см. `.env.dist`) |
 | `pipelines/*/RUN.md` | Подробные инструкции по запуску пайплайнов |
+| `run.sh` | Запуск TUI в корне проекта: `./run.sh` (нужен интерактивный терминал) |
 
 ## Данные проекта
 
@@ -103,6 +105,54 @@ projects/{name}/
 - Все временные значения в секундах, округление до 3 знаков.
 - Скрипты пайплайнов — POSIX `sh`, без bash-измов.
 
+## TUI-приложение (docker/tui)
+
+Запуск (нужен интерактивный терминал, TTY):
+
+```sh
+./run.sh
+```
+
+Сборка образа: `./docker/tui/build.sh [--push]`.
+Код смонтирован в контейнер как volume (`./docker/tui/app:/app`),
+поэтому правки `app.py` подхватываются без пересборки образа —
+достаточно перезапустить `./run.sh`.
+
+### Скриншоты TUI из агента
+
+У приложения нет TTY в агентной сессии, поэтому скриншоты снимаются
+headless через встроенный тестовый драйвер Textual (`App.run_test()`):
+
+```sh
+docker compose run --rm tui python -c "
+import asyncio, app
+
+async def main():
+    a = app.TuiApp()
+    async with a.run_test(size=(100, 10)) as pilot:   # размер экрана в символах
+        await pilot.pause()
+        strips = a.screen._compositor.render_strips()
+        for line in strips:
+            print(''.join(seg.text for seg in line))
+        # действия: нажатия клавиш, клики
+        # await pilot.press('ctrl+q')
+
+asyncio.run(main())
+"
+```
+
+- `run_test(size=(cols, rows))` — эмулирует терминал заданного размера;
+  без явного размера экран получается узким (48 символов), поэтому
+  подвал может обрезаться.
+- `await pilot.pause()` — дождаться перерисовки перед захватом.
+- `a.screen._compositor.render_strips()` — текст кадра построчно
+  (приватный API, проверен на textual 8.x).
+- `await pilot.press('ctrl+q')` и т.п. — эмуляция клавиш для проверки
+  биндингов; в конце теста лучше нажимать выход, иначе контекст
+  `run_test` закрывает приложение принудительно.
+- Полный «скриншот» как картинку headless-режим не отдаёт; для
+  визуальной проверки нужен реальный терминал (`./run.sh`).
+
 ## Проверка изменений
 
 - `docker/prompt/app/plan_music.py` и `plan_voice.py` можно запускать
@@ -116,6 +166,9 @@ projects/{name}/
   GPU/ComfyUI, `.env`).
 - Репозиторий не содержит тестов; проверка — прогон пайплайна на
   существующем проекте `projects/borzov/`.
+- Изменения TUI проверяются headless-прогоном через `run_test()`
+  (см. раздел «TUI-приложение»): рендер строк экрана, эмуляция
+  клавиш, проверка биндингов — всё внутри `docker compose run --rm tui`.
 
 ## Известные нюансы
 
