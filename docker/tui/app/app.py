@@ -146,14 +146,19 @@ def build_rows(state: dict) -> list[tuple[str, str]]:
     def has(rel: str) -> bool:
         return (base / rel).exists()
 
-    prompts_status = (
-        f"{OK} {state['seg_count']} сегмент(ов)" if state["missing_prompts"] == 0
-        else f"{FAIL} нет у {state['missing_prompts']} сегмент(ов)"
-    )
-    render_status = (
-        f"{OK} {state['seg_count']} сегмент(ов)" if state["missing_render"] == 0
-        else f"{FAIL} нет у {state['missing_render']} сегмент(ов)"
-    )
+    # 0 сегментов — всегда красный: проверять нечего
+    if state["seg_count"] == 0:
+        prompts_status = f"{FAIL} 0 сегмент(ов)"
+        render_status = f"{FAIL} 0 сегмент(ов)"
+    else:
+        prompts_status = (
+            f"{OK} {state['seg_count']} сегмент(ов)" if state["missing_prompts"] == 0
+            else f"{FAIL} нет у {state['missing_prompts']} сегмент(ов)"
+        )
+        render_status = (
+            f"{OK} {state['seg_count']} сегмент(ов)" if state["missing_render"] == 0
+            else f"{FAIL} нет у {state['missing_render']} сегмент(ов)"
+        )
 
     rows = [
         ("Входное аудио", f"{OK} {name}.mp3" if state["audio"] else f"{FAIL} {name}.mp3"),
@@ -256,19 +261,21 @@ class TuiApp(App):
 
     CSS = """
     #projects { width: 100%; height: 1fr; border: round $panel; }
-    #info { width: 100%; border: round $panel; }
+    #info { width: 100%; height: 1fr; border: round $panel; }
     #sidebar { width: 30%; min-width: 20; height: 100%; }
     #refresh { width: 100%; margin: 1 0 0 0; }
     #right { width: 70%; height: 100%; }
     #actions { height: auto; margin: 1 0 0 0; }
     #actions Button { margin: 0 1 0 0; min-width: 14; }
+    #processes-panel { width: 100%; height: auto; max-height: 12; border: round $panel; margin: 1 0 0 0; }
+    #processes { width: 100%; height: auto; max-height: 10; }
     StatusFooter #services { width: 1fr; text-align: center; margin: 0; }
     """
 
     def compose(self) -> ComposeResult:
         yield Header()
         # Слева — список проектов и кнопка обновления под ним;
-        # справа — таблица состояния и кнопки действий конвейера под ней
+        # справа — таблица состояния, кнопки действий и панель процессов
         with Horizontal():
             with Vertical(id="sidebar"):
                 yield ListView(id="projects")
@@ -276,14 +283,23 @@ class TuiApp(App):
             with Vertical(id="right"):
                 yield DataTable(id="info")
                 yield Horizontal(id="actions")
+                with Vertical(id="processes-panel"):
+                    yield ListView(id="processes")
         # Подвал: хоткеи по краям, статус внешних сервисов по центру
         yield StatusFooter()
 
     async def on_mount(self) -> None:
+        # Запущенные кнопками docker compose процессы: id -> описание
+        self._processes: dict[str, str] = {}
+        # Заголовки панелей (после монтирования виджетов)
+        self.query_one("#projects", ListView).border_title = "Проекты"
+        self.query_one("#info", DataTable).border_title = "О проекте"
+        self.query_one("#processes-panel", Vertical).border_title = "Процессы"
         self.query_one("#info", DataTable).add_columns("Раздел", "Статус")
         await self.reload_projects()
         self.check_services()
         self.set_interval(SERVICE_CHECK_INTERVAL, self.check_services)
+        self.refresh_processes()
 
     @work
     async def check_services(self) -> None:
@@ -346,8 +362,19 @@ class TuiApp(App):
             self.check_services()
             return
         if event.button.id and event.button.id.startswith("action-"):
-            # TODO: запуск этапа конвейера; пока только отладка интерфейса
+            # TODO: запуск этапа конвейера через docker compose run;
+            # пока только отладка интерфейса
             self.notify(f"Действие {event.button.id[7:]} пока не реализовано")
+
+    def refresh_processes(self) -> None:
+        """Отрисовать панель запущенных docker compose процессов."""
+        processes: ListView = self.query_one("#processes", ListView)
+        processes.clear()
+        if not self._processes:
+            processes.append(ListItem(Label("[dim]Процессов нет[/dim]")))
+            return
+        for proc_id, description in self._processes.items():
+            processes.append(ListItem(Label(description), name=proc_id))
 
     async def on_list_view_selected(self, event: ListView.Selected) -> None:
         await self.show_project(event.item)
