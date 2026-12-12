@@ -60,3 +60,9 @@ services:
       - ./docker/tui/app:/app
       # docker.sock — управление запуском других контейнеров из TUI
       - /var/run/docker.sock:/var/run/docker.sock
+      # Корень репозитория по тому же абсолютному пути, что и на хосте:
+      # вложенный `docker compose run` из TUI резолвит относительные пути
+      # (./projects, .env) корректно. S2V_ROOT выставляет run.sh.
+      - ${S2V_ROOT:-/tmp/s2v-no-root}:${S2V_ROOT:-/tmp/s2v-no-root}
+    environment:
+      - S2V_ROOT=${S2V_ROOT:-}

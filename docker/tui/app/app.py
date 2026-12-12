@@ -8,7 +8,12 @@
 import asyncio
 import os
 import re
+import time
+import uuid
+from collections import deque
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Callable
 
 import requests
 from textual import work
@@ -34,6 +39,87 @@ RENDER_RE = re.compile(r"-(\d{3})\.(?:png|mp4)$")
 
 OK = "[green]✔[/green]"
 FAIL = "[red]✘[/red]"
+
+# Корень репозитория на хосте (выставляет run.sh через S2V_ROOT):
+# он же смонтирован в контейнер по тому же пути — там лежит
+# docker-compose.yml и .env для вложенного `docker compose run`
+REPO_ROOT = os.environ.get("S2V_ROOT", "")
+
+
+@dataclass
+class ActionHandler:
+    """Обработчик действия конвейера: надпись и построение команды.
+
+    build_command(state) -> список аргументов команды или None,
+    если prerequisites не выполнены / действие ещё не реализовано.
+    """
+
+    label: str
+    build_command: Callable[[dict], list[str] | None]
+
+
+def build_segment_command(state: dict) -> list[str] | None:
+    """Команда сегментации: plan_music.py (есть анализ музыки) или plan_voice.py."""
+    if not state["voice"]:
+        return None
+    name = state["name"]
+    if state["struct"]:
+        # music2video: есть структура музыки — промпт с музыкальным анализом
+        return [
+            "docker", "compose", "run", "--rm", "prompt",
+            "python", "/app/plan_music.py",
+            f"/projects/{name}/music/struct/{name}.json",
+            "-o", f"/projects/{name}/{name}-prompt.md",
+            "--voice", f"/projects/{name}/{name}-voice.md",
+        ]
+    # story2video: анализа музыки нет — только озвучка
+    return [
+        "docker", "compose", "run", "--rm", "prompt",
+        "python", "/app/plan_voice.py",
+        f"/projects/{name}/{name}-voice.md",
+        "-o", f"/projects/{name}/{name}-prompt.md",
+    ]
+
+
+# Реестр действий: id кнопки -> обработчик. Сюда добавляются реакции
+# на остальные кнопки (music, voice, prompts, render, assemble) по мере
+# реализации; у реализованных — build_command, у остальных — отсутствует.
+ACTION_HANDLERS: dict[str, ActionHandler] = {
+    "segment": ActionHandler(label="Сегментация", build_command=build_segment_command),
+}
+
+
+@dataclass
+class ProcessInfo:
+    """Запись реестра запущенного docker compose процесса."""
+
+    id: str
+    project: str
+    action: str
+    label: str
+    started: float = field(default_factory=time.monotonic)
+    process: asyncio.subprocess.Process | None = None
+    exit_code: int | None = None
+    output: deque[str] = field(default_factory=lambda: deque(maxlen=200))
+
+    @property
+    def running(self) -> bool:
+        return self.process is not None and self.exit_code is None
+
+    def status_line(self) -> str:
+        if self.exit_code is None:
+            elapsed = int(time.monotonic() - self.started)
+            return f"[yellow]▶[/yellow] выполняется {elapsed // 60:02d}:{elapsed % 60:02d}"
+        mark = OK if self.exit_code == 0 else FAIL
+        return f"{mark} завершён (код {self.exit_code})"
+
+
+def is_action_running(processes: dict[str, ProcessInfo], project: str, action: str) -> bool:
+    """Есть ли запущенный процесс этого действия для проекта (лок кнопки)."""
+    return any(
+        p.project == project and p.action == action and p.running
+        for p in processes.values()
+    )
 
 
 def _http_reachable(url: str) -> bool:
@@ -255,6 +341,12 @@ class TuiApp(App):
     # не завершён, остальные ждут
     _project_lock = asyncio.Lock()
 
+    # Реестр запущенных кнопками docker compose процессов: id -> ProcessInfo
+    _processes: dict[str, ProcessInfo] = {}
+
+    # Имя текущего проекта (для кнопок действий)
+    _current_project: str = ""
+
     BINDINGS = [
         Binding("ctrl+q", "quit", "Выход", key_display="Ctrl+Q", show=True, priority=True),
     ]
@@ -289,8 +381,6 @@ class TuiApp(App):
         yield StatusFooter()
 
     async def on_mount(self) -> None:
-        # Запущенные кнопками docker compose процессы: id -> описание
-        self._processes: dict[str, str] = {}
         # Заголовки панелей (после монтирования виджетов)
         self.query_one("#projects", ListView).border_title = "Проекты"
         self.query_one("#info", DataTable).border_title = "О проекте"
@@ -299,7 +389,8 @@ class TuiApp(App):
         await self.reload_projects()
         self.check_services()
         self.set_interval(SERVICE_CHECK_INTERVAL, self.check_services)
-        self.refresh_processes()
+        # Периодическое обновление панели процессов (таймеры, статусы)
+        self.set_interval(1.0, self.refresh_processes)
 
     @work
     async def check_services(self) -> None:
@@ -350,11 +441,14 @@ class TuiApp(App):
             if not base.is_dir():
                 return
             state = analyze_project(base)
+            self._current_project = state["name"]
             for section, status in build_rows(state):
                 table.add_row(section, status)
-            # Динамические кнопки доступных действий этапа конвейера
+            # Динамические кнопки доступных действий этапа конвейера;
+            # если для проекта уже запущено это действие — кнопка disabled
             for action_id, label in pipeline_buttons(state):
-                actions.mount(Button(label, id=f"action-{action_id}"))
+                disabled = is_action_running(self._processes, state["name"], action_id)
+                actions.mount(Button(label, id=f"action-{action_id}", disabled=disabled))
 
     async def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "refresh":
@@ -362,9 +456,78 @@ class TuiApp(App):
             self.check_services()
             return
         if event.button.id and event.button.id.startswith("action-"):
-            # TODO: запуск этапа конвейера через docker compose run;
-            # пока только отладка интерфейса
-            self.notify(f"Действие {event.button.id[7:]} пока не реализовано")
+            action_id = event.button.id[len("action-"):]
+            await self.start_action(action_id)
+
+    async def start_action(self, action_id: str) -> None:
+        """Запустить действие конвейера для текущего проекта.
+
+        Универсальный механизм: обработчик берётся из ACTION_HANDLERS,
+        команда строится его build_command по состоянию проекта.
+        """
+        handler = ACTION_HANDLERS.get(action_id)
+        if handler is None:
+            self.notify(f"Действие {action_id} пока не реализовано")
+            return
+        project_name = self._current_project
+        if not project_name:
+            self.notify("Проект не выбран")
+            return
+        if is_action_running(self._processes, project_name, action_id):
+            self.notify(f"{project_name}: {handler.label} уже запущен")
+            return
+        if not REPO_ROOT or not (Path(REPO_ROOT) / "docker-compose.yml").exists():
+            self.notify("S2V_ROOT не задан или не найден docker-compose.yml")
+            return
+
+        state = analyze_project(PROJECTS_DIR / project_name)
+        command = handler.build_command(state)
+        if command is None:
+            self.notify(f"{project_name}: условия для «{handler.label}» не выполнены")
+            return
+
+        proc_info = ProcessInfo(
+            id=uuid.uuid4().hex[:8],
+            project=project_name,
+            action=action_id,
+            label=handler.label,
+        )
+        self._processes[proc_info.id] = proc_info
+        self.refresh_processes()
+
+        try:
+            proc_info.process = await asyncio.create_subprocess_exec(
+                *command,
+                cwd=REPO_ROOT,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+            )
+        except OSError as exc:
+            proc_info.exit_code = -1
+            proc_info.output.append(f"ошибка запуска: {exc}")
+            self.refresh_processes()
+            return
+
+        # Наблюдение за процессом: копим вывод, по завершении — статус
+        # и обновление карточки проекта (могли появиться новые файлы)
+        asyncio.create_task(self._watch_process(proc_info))
+
+    async def _watch_process(self, proc_info: ProcessInfo) -> None:
+        """Читать вывод процесса и обновить реестр/панель по завершении."""
+        assert proc_info.process is not None
+        if proc_info.process.stdout is not None:
+            async for raw in proc_info.process.stdout:
+                proc_info.output.append(raw.decode("utf-8", errors="replace").rstrip())
+        proc_info.exit_code = await proc_info.process.wait()
+        self.refresh_processes()
+        # Если завершённый процесс относится к открытому проекту —
+        # обновить таблицу и кнопки (могли появиться новые файлы)
+        if self._current_project == proc_info.project:
+            projects: ListView = self.query_one("#projects", ListView)
+            for item in projects.children:
+                if str(item.name) == proc_info.project:
+                    await self.show_project(item)
+                    break
 
     def refresh_processes(self) -> None:
         """Отрисовать панель запущенных docker compose процессов."""
@@ -373,8 +536,15 @@ class TuiApp(App):
         if not self._processes:
             processes.append(ListItem(Label("[dim]Процессов нет[/dim]")))
             return
-        for proc_id, description in self._processes.items():
-            processes.append(ListItem(Label(description), name=proc_id))
+        # Свежие сверху
+        for info in sorted(
+            self._processes.values(), key=lambda p: p.started, reverse=True
+        ):
+            text = (
+                f"{info.project} · {info.label.replace(chr(10), ' ')} · "
+                f"{info.status_line()}"
+            )
+            processes.append(ListItem(Label(text), name=info.id))
 
     async def on_list_view_selected(self, event: ListView.Selected) -> None:
         await self.show_project(event.item)
