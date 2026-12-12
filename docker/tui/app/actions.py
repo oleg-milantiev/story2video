@@ -128,6 +128,13 @@ def build_assemble_command(state: dict) -> list[str] | None:
     ]
 
 
+# Действия, требующие доступности LLM: при клике без доступного
+# эндпоинта запуск не выполняется (кнопка при этом остаётся активной)
+LLM_ACTIONS: set[str] = {"segment", "prompts"}
+
+# Действия, требующие доступности ComfyUI (генерация png/mp4)
+COMFY_ACTIONS: set[str] = {"render"}
+
 ACTION_HANDLERS: dict[str, ActionHandler] = {
     "music": ActionHandler(label="Анализ\nМузыки", build_command=build_music_command),
     "voice": ActionHandler(label="Транскрипция", build_command=build_voice_command),

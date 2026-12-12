@@ -19,10 +19,10 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.widgets import Button, DataTable, Label, ListItem, ListView
 
-from actions import ACTION_HANDLERS, project_dir
+from actions import ACTION_HANDLERS, COMFY_ACTIONS, LLM_ACTIONS, project_dir
 from processes import ProcessRegistry, REPO_ROOT
 from project import PROJECTS_DIR, analyze_project, build_rows, pipeline_buttons
-from services import SERVICE_CHECK_INTERVAL, StatusFooter, check_services
+from services import SERVICE_CHECK_INTERVAL, StatusFooter, check_comfy, check_llm, check_services
 
 
 class TuiApp(App):
@@ -150,6 +150,15 @@ class TuiApp(App):
             return
         if self._procs.is_action_running(project_name, action_id):
             self.notify(f"{project_name}: {handler.label} уже запущен")
+            return
+        # Действия, зависящие от LLM: без доступного эндпоинта не запускаем
+        # (кнопка активна, но при клике показываем уведомление)
+        if action_id in LLM_ACTIONS and not await asyncio.to_thread(check_llm):
+            self.notify("LLM недоступна", severity="error")
+            return
+        # Рендер генерирует png/mp4 через ComfyUI: без него запуск не выполняем
+        if action_id in COMFY_ACTIONS and not await asyncio.to_thread(check_comfy):
+            self.notify("Comfy недоступен", severity="error")
             return
         if not REPO_ROOT or not (REPO_ROOT / "docker-compose.yml").exists():
             self.notify("S2V_ROOT не задан или не найден docker-compose.yml")
