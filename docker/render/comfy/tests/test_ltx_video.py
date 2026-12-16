@@ -52,6 +52,10 @@ class FakeComfyClient:
             video_refs = [_FakeVideoRef()] if self._with_video else []
             image_refs: list = []
 
+            @staticmethod
+            def outputs_summary() -> str:
+                return "outputs: пусто (fake)"
+
         return _Result()
 
     def download_video(self, ref, destination):

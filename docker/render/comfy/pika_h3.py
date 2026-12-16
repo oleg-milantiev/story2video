@@ -100,7 +100,7 @@ class PikaH3Ref2VAAdapter:
         megapixels: Optional[float] = None,
         seed: Optional[int] = None,
         output_path: Optional[str] = None,
-        max_wait: float = 900.0,
+        max_wait: float = 1800.0,
     ) -> WorkflowResult:
         images = list(images or [])
         audios = list(audios or [])
@@ -170,7 +170,8 @@ class PikaH3Ref2VAAdapter:
         gen_result = client.generate(workflow, max_wait=max_wait)
         if not gen_result.video_refs:
             raise ComfyWorkflowError(
-                f"Expected video output but got none (prompt_id={gen_result.prompt_id})"
+                f"Expected video output but got none (prompt_id={gen_result.prompt_id}; "
+                             f"{gen_result.outputs_summary()})"
             )
 
         vid_ref = gen_result.video_refs[0]

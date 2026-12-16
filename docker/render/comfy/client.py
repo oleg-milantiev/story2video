@@ -7,6 +7,7 @@ and file upload/download via the ComfyUI REST API.
 from __future__ import annotations
 
 import os
+import sys
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -51,6 +52,24 @@ class GenerationResult:
     image_refs: list[OutputImageRef] = field(default_factory=list)
     video_refs: list[OutputVideoRef] = field(default_factory=list)
 
+    def outputs_summary(self) -> str:
+        """Краткое описание outputs для сообщений об ошибках.
+
+        Показывает ключи каждого узла вывода (images/videos/gifs/...),
+        чтобы было видно, куда ComfyUI положил результат — иначе
+        «Expected video output but got none» невозможно диагностировать.
+        """
+        if not self.outputs:
+            return "outputs: пусто"
+        parts = []
+        for node_id, node_out in self.outputs.items():
+            keys = ", ".join(
+                f"{k}({len(v)})" for k, v in node_out.items()
+                if isinstance(v, list)
+            ) or "—"
+            parts.append(f"node {node_id}: {keys}")
+        return "; ".join(parts)
+
 
 @dataclass
 class UploadResult:
@@ -81,11 +100,53 @@ class ComfyClient:
         url: Optional[str] = None,
         timeout: float = 60.0,
         poll_interval: float = 2.0,
+        max_retries: int = 3,
+        submit_timeout: float = 300.0,
     ) -> None:
         self.url = self._resolve_url(url)
         self.timeout = timeout
         self.poll_interval = poll_interval
+        self.max_retries = max_retries
+        # Отдельный (увеличенный) таймаут для отправки промпта и загрузки
+        # файлов: когда сервер занят длинной генерацией, он может не
+        # читать тело запроса минуты — дефолтных 60 с не хватает, и
+        # сервер логирует ConnectionResetError с our стороны обрыва.
+        self.submit_timeout = submit_timeout
         self._session = requests.Session()
+
+    # ------------------------------------------------------------------
+    # HTTP с повторами
+    # ------------------------------------------------------------------
+
+    def _request_with_retry(
+        self,
+        method: str,
+        url: str,
+        *,
+        timeout: Optional[float] = None,
+        **kwargs,
+    ) -> requests.Response:
+        """HTTP-запрос с повторами при сетевых сбоях.
+
+        ComfyUI может быть временно неотзывчив, пока занят генерацией
+        (иначе один read timeout роняет весь пайплайн). Повторяем
+        только идемпотентные операции: GET (история, /view) и загрузку
+        файла. POST /prompt не повторяем — риска дубля генерации.
+        """
+        last_exc: Optional[Exception] = None
+        for attempt in range(1, self.max_retries + 1):
+            try:
+                return self._session.request(
+                    method, url, timeout=timeout or self.timeout, **kwargs
+                )
+            except (requests.Timeout, requests.ConnectionError) as exc:
+                last_exc = exc
+                if attempt < self.max_retries:
+                    time.sleep(self.poll_interval * attempt)
+        raise ComfyServerError(
+            f"ComfyUI не отвечает после {self.max_retries} попыток "
+            f"({method} {url}): {last_exc}"
+        ) from last_exc
 
     # ------------------------------------------------------------------
     # Public helpers
@@ -121,10 +182,11 @@ class ComfyClient:
         filename = p.name
         with p.open("rb") as f:
             files = {"image": (filename, f, "application/octet-stream")}
-            resp = self._session.post(
+            resp = self._request_with_retry(
+                "POST",
                 f"{self.url}/upload/image",
                 files=files,
-                timeout=self.timeout,
+                timeout=self.submit_timeout,
                 params={"overwrite": str(overwrite).lower()},
             )
         resp.raise_for_status()
@@ -150,7 +212,9 @@ class ComfyClient:
             f"&subfolder={ref.subfolder}"
             f"&type={ref.output_type}"
         )
-        resp = self._session.get(view_url, timeout=self.timeout * 3)
+        resp = self._request_with_retry(
+            "GET", view_url, timeout=self.timeout * 3
+        )
         resp.raise_for_status()
         dest.write_bytes(resp.content)
         if dest.stat().st_size == 0:
@@ -196,7 +260,7 @@ class ComfyClient:
         resp = self._session.post(
             f"{self.url}/prompt",
             json={"prompt": workflow, "client_id": client_id},
-            timeout=self.timeout,
+            timeout=self.submit_timeout,
         )
         resp.raise_for_status()
         body = resp.json()
@@ -211,12 +275,23 @@ class ComfyClient:
                     f"(prompt_id={prompt_id_val})"
                 )
 
-            resp = self._session.get(
-                f"{self.url}/history/{prompt_id_val}",
-                timeout=self.timeout,
-            )
-            resp.raise_for_status()
-            history = resp.json()
+            try:
+                resp = self._request_with_retry(
+                    "GET",
+                    f"{self.url}/history/{prompt_id_val}",
+                )
+                resp.raise_for_status()
+                history = resp.json()
+            except (ComfyServerError, requests.RequestException) as exc:
+                # Temporарная неотзывчивость сервера (занят генерацией)
+                # не должна ронять прогон — продолжаем опрашивать
+                # до исчерпания max_wait.
+                print(
+                    f"[comfy] опрос истории не удался, продолжаем ждать: {exc}",
+                    file=sys.stderr,
+                )
+                time.sleep(self.poll_interval)
+                continue
 
             if prompt_id_val not in history:
                 time.sleep(self.poll_interval)
@@ -239,9 +314,8 @@ class ComfyClient:
 
     def get_history(self, prompt_id: str) -> Dict[str, Any]:
         """Return the raw history entry for a single prompt_id."""
-        resp = self._session.get(
-            f"{self.url}/history/{prompt_id}",
-            timeout=self.timeout,
+        resp = self._request_with_retry(
+            "GET", f"{self.url}/history/{prompt_id}"
         )
         resp.raise_for_status()
         data = resp.json()
@@ -261,16 +335,23 @@ class ComfyClient:
             )
         return resolved.rstrip("/")
 
-    @staticmethod
+    # Расширения видеофайлов в выводе ComfyUI. GIF сюда не входит —
+    # анимированные GIF/WEBP считаются картинками.
+    _VIDEO_EXTS = (".mp4", ".webm", ".mov", ".mkv", ".avi", ".m4v")
+
+    @classmethod
     def _parse_result(
+        cls,
         entry: Dict[str, Any],
         prompt_id: str,
     ) -> GenerationResult:
         """Parse a history entry and extract image/video refs.
 
-        Some ComfyUI nodes (e.g. SaveVideo) store videos in the
-        ``images`` list with ``metadata.kind == "video"``.  These
-        are detected and returned as :class:`OutputVideoRef`.
+        Разные версии ComfyUI кладут результат SaveVideo под разными
+        ключами: ``images`` (с ``metadata.kind == "video"``), ``videos``
+        или ``gifs``. Поэтому перебираем все списки в outputs узла и
+        классифицируем запись как видео по ``metadata.kind == "video"``
+        либо по расширению файла — иначе на части версий видео теряется.
         """
         result = GenerationResult(
             prompt_id=prompt_id,
@@ -279,32 +360,26 @@ class ComfyClient:
         )
 
         for _node_id, node_out in result.outputs.items():
-            for item in node_out.get("images", []):
-                meta = item.get("metadata", {})
-                if meta.get("kind") == "video":
-                    result.video_refs.append(
-                        OutputVideoRef(
-                            filename=item["filename"],
-                            subfolder=item.get("subfolder", ""),
-                            output_type=item.get("type", "output"),
-                        )
+            for key, items in node_out.items():
+                if not isinstance(items, list):
+                    continue
+                for item in items:
+                    if not isinstance(item, dict) or "filename" not in item:
+                        continue
+                    meta = item.get("metadata", {})
+                    is_video = (
+                        meta.get("kind") == "video"
+                        or str(item.get("filename", "")).lower()
+                        .endswith(cls._VIDEO_EXTS)
                     )
-                else:
-                    result.image_refs.append(
-                        OutputImageRef(
-                            filename=item["filename"],
-                            subfolder=item.get("subfolder", ""),
-                            output_type=item.get("type", "output"),
-                        )
+                    ref_cls = OutputVideoRef if is_video else OutputImageRef
+                    ref = ref_cls(
+                        filename=item["filename"],
+                        subfolder=item.get("subfolder", ""),
+                        output_type=item.get("type", "output"),
                     )
-            for vid in node_out.get("videos", []):
-                result.video_refs.append(
-                    OutputVideoRef(
-                        filename=vid["filename"],
-                        subfolder=vid.get("subfolder", ""),
-                        output_type=vid.get("type", "output"),
-                    )
-                )
+                    (result.video_refs if is_video
+                     else result.image_refs).append(ref)
 
         return result
 

@@ -97,7 +97,7 @@ class TestGenerateMock(TestCase):
 
         call_count = [0]
 
-        def get_side_effect(url, **kwargs):
+        def request_side_effect(method, url, **kwargs):
             if "/history/" in url:
                 call_count[0] += 1
                 if call_count[0] <= 1:
@@ -106,7 +106,7 @@ class TestGenerateMock(TestCase):
             # /view download
             return dl_resp
 
-        client._session.get = mock.MagicMock(side_effect=get_side_effect)
+        client._session.request = mock.MagicMock(side_effect=request_side_effect)
 
         result = client.generate(workflow, max_wait=10.0)
 
@@ -158,7 +158,7 @@ class TestGenerateMock(TestCase):
         err_resp = mock.MagicMock()
         err_resp.json.return_value = {"err-id": error_entry}
         err_resp.raise_for_status = mock.MagicMock()
-        client._session.get = mock.MagicMock(return_value=err_resp)
+        client._session.request = mock.MagicMock(return_value=err_resp)
 
         from comfy.exceptions import ComfyServerError
 

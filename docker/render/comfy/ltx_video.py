@@ -76,7 +76,7 @@ class LTXT2VAdapter:
         portrait: bool = False,
         seed: Optional[int] = None,
         output_path: Optional[str] = None,
-        max_wait: float = 900.0,
+        max_wait: float = 1800.0,
     ) -> WorkflowResult:
         workflow = load_workflow(self.WORKFLOW)
 
@@ -91,7 +91,8 @@ class LTXT2VAdapter:
         gen_result = client.generate(workflow, max_wait=max_wait)
         if not gen_result.video_refs:
             raise ComfyWorkflowError(
-                f"Expected video output but got none (prompt_id={gen_result.prompt_id})"
+                f"Expected video output but got none (prompt_id={gen_result.prompt_id}; "
+                             f"{gen_result.outputs_summary()})"
             )
 
         vid_ref = gen_result.video_refs[0]
@@ -148,7 +149,7 @@ class LTXI2VAdapter:
         portrait: bool = False,
         seed: Optional[int] = None,
         output_path: Optional[str] = None,
-        max_wait: float = 900.0,
+        max_wait: float = 1800.0,
     ) -> WorkflowResult:
         workflow = load_workflow(self.WORKFLOW)
 
@@ -166,7 +167,8 @@ class LTXI2VAdapter:
         gen_result = client.generate(workflow, max_wait=max_wait)
         if not gen_result.video_refs:
             raise ComfyWorkflowError(
-                f"Expected video output but got none (prompt_id={gen_result.prompt_id})"
+                f"Expected video output but got none (prompt_id={gen_result.prompt_id}; "
+                             f"{gen_result.outputs_summary()})"
             )
 
         vid_ref = gen_result.video_refs[0]
@@ -234,7 +236,7 @@ class LTXFLF2VAdapter:
         fps: int = 24,
         seed: Optional[int] = None,
         output_path: Optional[str] = None,
-        max_wait: float = 900.0,
+        max_wait: float = 1800.0,
     ) -> WorkflowResult:
         keyframes = list(keyframes)
         if len(keyframes) < 1:
@@ -286,7 +288,8 @@ class LTXFLF2VAdapter:
         gen_result = client.generate(workflow, max_wait=max_wait)
         if not gen_result.video_refs:
             raise ComfyWorkflowError(
-                f"Expected video output but got none (prompt_id={gen_result.prompt_id})"
+                f"Expected video output but got none (prompt_id={gen_result.prompt_id}; "
+                             f"{gen_result.outputs_summary()})"
             )
 
         vid_ref = gen_result.video_refs[0]
