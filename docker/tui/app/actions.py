@@ -130,7 +130,7 @@ def build_assemble_command(state: dict) -> list[str] | None:
         return None
     name = state["name"]
     return [
-        "docker", "compose", "run", "--rm", "render", f"/projects/{name}", "draft",
+        "docker", "compose", "run", "--rm", "render", f"/projects/{name}", "--mode", "draft",
     ]
 
 

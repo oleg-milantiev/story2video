@@ -85,6 +85,9 @@ def analyze_project(base: Path) -> dict:
         if not (has(f"{name}-{n}.png") and has(f"{name}-{n}.mp4"))
     )
 
+    # Аудиофрагменты сегментов (segmentation.py): для каждого сегмента свой wav
+    missing_wav = sum(1 for n in seg_nums if not has(f"{name}-{n}.wav"))
+
     return {
         "name": name,
         "audio": has(f"{name}.mp3"),
@@ -97,6 +100,7 @@ def analyze_project(base: Path) -> dict:
         "seg_count": len(seg_nums),
         "missing_prompts": missing_prompts,
         "missing_render": missing_render,
+        "missing_wav": missing_wav,
         "draft": has(f"{name}-draft.mp4"),
         "fcpxml": has(f"{name}.fcpxml"),
     }
@@ -111,6 +115,7 @@ def build_rows(state: dict) -> list[tuple[str, str]]:
     if state["seg_count"] == 0:
         prompts_status = f"{FAIL} 0 сегмент(ов)"
         render_status = f"{FAIL} 0 сегмент(ов)"
+        wav_status = f"{FAIL} 0 сегмент(ов)"
     else:
         prompts_status = (
             f"{OK} {state['seg_count']} сегмент(ов)" if state["missing_prompts"] == 0
@@ -119,6 +124,10 @@ def build_rows(state: dict) -> list[tuple[str, str]]:
         render_status = (
             f"{OK} {state['seg_count']} сегмент(ов)" if state["missing_render"] == 0
             else f"{FAIL} нет у {state['missing_render']} сегмент(ов)"
+        )
+        wav_status = (
+            f"{OK} {state['seg_count']} сегмент(ов)" if state["missing_wav"] == 0
+            else f"{FAIL} нет у {state['missing_wav']} сегмент(ов)"
         )
 
     return [
@@ -158,6 +167,7 @@ def build_rows(state: dict) -> list[tuple[str, str]]:
         ),
         ("Промпты сцен", prompts_status),
         ("Рендер (png+mp4)", render_status),
+        ("Аудио сегментов (wav)", wav_status),
         (
             "Черновик",
             f"{OK} {name}-draft.mp4" if state["draft"] else f"{FAIL} {name}-draft.mp4",
