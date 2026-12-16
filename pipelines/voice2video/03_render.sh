@@ -1,6 +1,7 @@
 #!/bin/sh
 
-# Передаёт все аргументы в render.py: ./03_render.sh <проект> [режим] [--seed N]
+# Передаёт все аргументы в render.py:
+#   ./03_render.sh <проект> [--mode all|image|video|draft] [--seed N]
 
 if [ -n "$1" ]; then
   name=$1

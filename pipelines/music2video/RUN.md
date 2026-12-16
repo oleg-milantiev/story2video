@@ -71,12 +71,23 @@ OPENAI_MODEL=qwen4
 **Выход:**
 - `{basename}-prompt.md` — системный промпт планирования
 - `{basename}-NNN-segment.md` — сегмент: музыкальные детали и голос
+- `{basename}-NNN.wav` — аудиофрагмент сегмента (segmentation.py)
 - `{basename}-NNN-prompt-image.md` — промпт для Qwen Image 2.1 Turbo
 - `{basename}-NNN-prompt-video.md` — промпт для LTX-2.5
 
 `plan_music.py` запрашивает у LLM план границ сегментов (инструмент `plan`,
-валидация и ретраи) и создаёт файлы `*-segment.md`; `visualize.py` описывает
-каждый сегмент с контекстом предыдущего и следующего.
+валидация и ретраи) и создаёт файлы `*-segment.md`; затем выполняется
+сегментация входного mp3 (`segmentation.py` в контейнере `music`) и
+`visualize.py` описывает каждый сегмент с контекстом предыдущего и следующего.
+
+**Сегментация mp3** (`docker/music/app/segmentation.py`): по границам из
+`{basename}-NNN-segment.md` нарезает входной mp3 на wav-фрагменты
+`{basename}-NNN.wav` (ffmpeg в контейнере `music`). Пригодятся для передачи
+фрагмента в pika_h3 как reference audio. Запускается отдельно:
+
+```bash
+docker compose run --rm music python /app/app/segmentation.py borzov
+```
 
 Необязательная стилизация: `visualize.py` принимает `--style <файл.md>` —
 содержимое файла добавляется в системный промпт раздела
@@ -114,13 +125,13 @@ OPENAI_MODEL=qwen4
 ./03_render.sh borzov
 
 # Только изображения
-./03_render.sh borzov image
+./03_render.sh borzov --mode image
 
 # Только видео
-./03_render.sh borzov video
+./03_render.sh borzov --mode video
 
 # Только черновик
-./03_render.sh borzov draft
+./03_render.sh borzov --mode draft
 ```
 
 ### Seed
@@ -129,8 +140,8 @@ OPENAI_MODEL=qwen4
 (в режимах `image` и `video`, а также в `all`):
 
 ```bash
-./03_render.sh borzov image --seed 42
-./03_render.sh borzov video --seed 42
+./03_render.sh borzov --mode image --seed 42
+./03_render.sh borzov --mode video --seed 42
 ```
 
 Без `--seed` используется случайный seed на каждый фрагмент.

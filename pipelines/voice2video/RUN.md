@@ -99,13 +99,13 @@ OPENAI_MODEL=qwen4
 ./03_render.sh borzov
 
 # Только изображения
-./03_render.sh borzov image
+./03_render.sh borzov --mode image
 
 # Только видео
-./03_render.sh borzov video
+./03_render.sh borzov --mode video
 
 # Только черновик
-./03_render.sh borzov draft
+./03_render.sh borzov --mode draft
 ```
 
 ### Seed
@@ -114,8 +114,8 @@ OPENAI_MODEL=qwen4
 (в режимах `image` и `video`, а также в `all`):
 
 ```bash
-./03_render.sh borzov image --seed 42
-./03_render.sh borzov video --seed 42
+./03_render.sh borzov --mode image --seed 42
+./03_render.sh borzov --mode video --seed 42
 ```
 
 Без `--seed` используется случайный seed на каждый фрагмент.

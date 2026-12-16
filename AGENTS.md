@@ -31,8 +31,9 @@
 | `docker/prompt/app/visualize.py` | Итерируется по `*-segment.md` (общий обзор из `*-000-segment.md` + текущий + контекст предыдущего и следующего) и описывает каждый сегмент: MD-фрагменты сцен с промптами. Необязательный `--style` — файл стилизации, добавляемый в системный промпт разделом `# Стилизация ролика` |
 | `docker/prompt/app/llm.py` | Общая библиотека: клиент OpenAI, разбор voice.md, схема/валидация/ретраи инструмента `plan` (включая проверку разнообразия длительностей и детерминированный fallback), описание пересечения сегмента с голосом |
 | `docker/voice/voice.py` | faster-whisper: транскрипция вокальной дорожки в `{name}-voice.md` |
-| `docker/render/render.py` | Читает MD-фрагменты, генерирует PNG (Qwen Image 2.1 Turbo) и MP4 (LTX-2.5) через ComfyUI, собирает draft.mp4 и FCPXML. Режимы: `all` (по умолчанию), `image`, `video`, `draft` (только монтаж). Необязательный `--seed` (int) — фиксирует seed генератора картинок/видео в режимах `image` и `video` (и в `all`) |
+| `docker/render/render.py` | Читает MD-фрагменты, генерирует PNG (Qwen Image 2.1 Turbo) и MP4 (LTX-2.5 или Pika H3) через ComfyUI, собирает draft.mp4 и FCPXML. Режим — опция `--mode`: `all` (по умолчанию), `image`, `video`, `draft` (только монтаж). Необязательный `--engine {ltx,pika}` — движок генерации видео (по умолчанию ltx; pika — кадр первым изображением + сегментный wav аудио-референсом, если найден; имеет значение только в `video`/`all`). Необязательный `--seed` (int) — фиксирует seed генератора картинок/видео в режимах `image` и `video` (и в `all`) |
 | `docker/music/` | Образ AllInOne music analyzer (внешний, `olegmilantiev/allinone-music-cpu`) |
+| `docker/music/app/segmentation.py` | Сегментация входного mp3 по границам из `{name}-NNN-segment.md`: для каждого сегмента запускает ffmpeg и создаёт `{name}-NNN.wav` нужной длины (для pika_h3 как reference audio). Единственный параметр — имя папки в `projects`. Этап 1.5 в `02_prompt.sh`; в образ копируется (`COPY ./app/ /app/app/`), для отладки смонтирован volume в `docker-compose.yml` |
 | `docker/tui/app/app.py` | TUI-приложение на Textual (заглушка, интерфейс в разработке); хоткей выхода — `Ctrl+Q` (привязан в `BINDINGS`, отображается в `Footer`) |
 | `docker-compose.yml` | Сервисы `music`, `voice`, `prompt`, `render`, `tui` (образы `olegmilantiev/s2v-*` с Docker Hub, локальные сборки — закомментированы); `.env` обязателен (см. `.env.dist`) |
 | `pipelines/*/RUN.md` | Подробные инструкции по запуску пайплайнов |
@@ -53,6 +54,8 @@ projects/{name}/
 │                             # диалогом TUI, передаётся visualize.py --style)
 ├── {name}-NNN-prompt-image.md # промпт кадра (результат visualize.py)
 ├── {name}-NNN-prompt-video.md # промпт видео
+├── {name}-NNN.wav              # аудиофрагмент сегмента (segmentation.py;
+│                             # music2video, для pika_h3 reference audio)
 ├── {name}-NNN.png / .mp4      # результат рендера
 ├── {name}-draft.mp4           # черновой монтаж
 └── {name}.fcpxml              # timeline для Resolve/FCP
@@ -185,6 +188,10 @@ asyncio.run(main())
   (нужен доступ к LLM).
 - Остальные шаги — только через `docker compose run` (нужны образы,
   GPU/ComfyUI, `.env`).
+- `docker/music/app/segmentation.py` не требует LLM и GPU — проверяется
+  прогоном на существующем проекте: `docker compose run --rm music python
+  /app/app/segmentation.py woman` (ожидается `{name}-NNN.wav` для каждого
+  `*-NNN-segment.md`; длительность wav сверяется с таймингом сегмента).
 - Репозиторий не содержит тестов; проверка — прогон пайплайна на
   существующем проекте `projects/borzov/`.
 - Изменения TUI проверяются headless-прогоном через `run_test()`
@@ -200,14 +207,21 @@ asyncio.run(main())
 - Дефолтный тайм-аут OpenAI SDK — 600 с на попытку (`max_retries=2`);
   при долгой генерации это может резать запрос. Явный `timeout` клиенту
   не передаётся.
-- В `pipelines/music2video/02_prompt.sh` вызов этапа 1
-  (`plan_music.py`) сейчас закомментирован — скрипт выполняет только
-  этап 2 (`visualize.py`); этап 1 запускается отдельно.
+- В `pipelines/music2video/02_prompt.sh` выполняются оба этапа (промпт +
+  план границ и визуализация); между ними запускается сегментация
+  (`docker compose run --rm music python /app/app/segmentation.py $1`).
+  Сегментация опирается только на `*-segment.md` и mp3, поэтому её можно
+  запускать отдельно и без свежего этапа 1.
 - LLM-эндпоинт задаётся `OPENAI_BASE_URL` в `.env` (сейчас
   `litellm.okkam.group:8888`); для сервиса `prompt` в
   `docker-compose.yml` прописан `extra_hosts`
   `litellm.okkam.group:192.168.2.70` — без него контейнер не резолвит
   хост.
+- В `03_render.sh` пайплайна music2video движок видео по умолчанию
+  `--engine=pika` (форма с `=`, флаг идёт перед позиционным аргументом
+  folder; пользовательский `--engine ltx` в аргументах перетирает его —
+  argparse берёт последнее значение). Режим передаётся опцией `--mode`,
+  не позиционным аргументом.
 - LTX недогенерирует видео чуть короче запрошенной длительности,
   поэтому видео генерируется с запасом (`DURATION_MARGIN`), а излишек
   подрезается на этапе `_draft` по таймингам таймлайна.

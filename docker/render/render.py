@@ -20,6 +20,7 @@ from comfy import (
     ComfyClient,
     QwenT2IAdapter,
     LTXI2VAdapter,
+    PikaH3Ref2VAAdapter,
     ComfyError,
 )
 
@@ -35,6 +36,31 @@ FILE_RE = re.compile(
 # всегда запрашиваем с запасом. Излишек подрезается на этапе draft
 # по таймингам таймлайна (_draft).
 DURATION_MARGIN = 0.25
+
+# Движок генерации видео: LTX i2v (по умолчанию) или Pika H3 (ref2va).
+VIDEO_ENGINES = ("ltx", "pika")
+
+# Дополнение к видео-промпту для Pika H3: статическая часть о том,
+# что кадр — первый; аудио-часть добавляется динамически, если
+# сегментный wav найден на диске.
+PIKA_PROMPT_FIRST_FRAME = (
+    "The provided image is the first frame of this shot: the video must "
+    "begin exactly from this frame and continue its motion naturally."
+)
+PIKA_PROMPT_AUDIO = (
+    " The provided audio clip is a segment of the soundtrack for this "
+    "part of the music video: use it as an audio reference and match the "
+    "rhythm, energy and mood of the scene to the music, letting the pace "
+    "of movement and the dynamics of the shot follow it."
+)
+
+
+def build_pika_prompt(prompt: str, has_audio: bool) -> str:
+    """Видео-промпт + инструкция Pika о первом кадре и аудио-референсе."""
+    suffix = PIKA_PROMPT_FIRST_FRAME
+    if has_audio:
+        suffix += PIKA_PROMPT_AUDIO
+    return f"{prompt}\n\n{suffix}"
 
 
 def read_prompt(path: Path, mode: str) -> str:
@@ -631,11 +657,17 @@ def run_image(folder: Path, basename: str, fragments: dict, seed: int | None = N
     finally:
         client.close()
 
-def run_video(folder: Path, basename: str, fragments: dict, seed: int | None = None):
-    """Генерирует видео для всех фрагментов."""
+def run_video(folder: Path, basename: str, fragments: dict,
+              seed: int | None = None, engine: str = "ltx"):
+    """Генерирует видео для всех фрагментов.
+
+    engine: "ltx" — LTX i2v (по умолчанию); "pika" — Pika H3 ref2va
+    (кадр подаётся картинкой-референсом всегда, аудио — если найден
+    сегментный wav {basename}-{NNN}.wav).
+    """
 
     client = ComfyClient()
-    adapter = LTXI2VAdapter()
+    adapter = LTXI2VAdapter() if engine == "ltx" else PikaH3Ref2VAAdapter()
 
     try:
         # --- Собираем start/end из всех MD файлов ---
@@ -710,26 +742,49 @@ def run_video(folder: Path, basename: str, fragments: dict, seed: int | None = N
 
             md_path = fragments[number]
             image_name = f"{basename}-{number:03d}.png"
+            image_path = folder / image_name
 
-            # +DURATION_MARGIN: LTX недогенерирует, а на монтаже
-            # лишние кадры будут подрезаны под таймлайн в _draft.
-            duration = segment_durations[idx] + DURATION_MARGIN
             prompt = read_prompt(md_path, "video")
 
+            # Аудио-референс для Pika: сегментный wav из segmentation.py.
+            audio_path = folder / f"{basename}-{number:03d}.wav"
+            has_audio = audio_path.is_file()
+
+            # Длительность: LTX недогенерирует, поэтому запрашиваем
+            # с запасом (+DURATION_MARGIN) — лишние кадры будут
+            # подрезаны под таймлайн в _draft; Pika запрашиваем без запаса.
+            if engine == "pika":
+                duration = segment_durations[idx]
+            else:
+                duration = segment_durations[idx] + DURATION_MARGIN
+
+            audio_note = " +audio" if (engine == "pika" and has_audio) else ""
             print(
                 f"[{number:03d}] {image_name} "
-                f"({duration:.3f} sec)"
+                f"({duration:.3f} sec{audio_note})"
             )
 
-            result = adapter.generate(
-                image=str(folder / image_name),
-                prompt=prompt,
-                client=client,
-                duration=duration,
-                fps=fps,
-                seed=seed,
-                output_path=str(video_path),
-            )
+            if engine == "pika":
+                prompt = build_pika_prompt(prompt, has_audio)
+                result = adapter.generate(
+                    prompt=prompt,
+                    client=client,
+                    images=[str(image_path)],
+                    audios=[str(audio_path)] if has_audio else None,
+                    duration=duration,
+                    seed=seed,
+                    output_path=str(video_path),
+                )
+            else:
+                result = adapter.generate(
+                    image=str(image_path),
+                    prompt=prompt,
+                    client=client,
+                    duration=duration,
+                    fps=fps,
+                    seed=seed,
+                    output_path=str(video_path),
+                )
 
             print(f"  OK: {video_path.name} ({result.size_bytes} bytes)")
             generated += 1
@@ -752,10 +807,9 @@ def main():
     )
 
     parser.add_argument(
-        "mode",
+        "--mode",
         choices=["all", "image", "video", "draft"],
         default="all",
-        nargs="?",
         help="Режим генерации: all (по умолчанию), image, video или draft.",
     )
 
@@ -764,6 +818,14 @@ def main():
         type=int,
         default=None,
         help="Seed для генератора картинок/видео (необязательно).",
+    )
+
+    parser.add_argument(
+        "--engine",
+        choices=list(VIDEO_ENGINES),
+        default="ltx",
+        help="Движок генерации видео: ltx (по умолчанию) или pika. "
+        "Имеет значение только в режимах video и all.",
     )
 
     args = parser.parse_args()
@@ -789,7 +851,8 @@ def main():
         vid_basename, vid_fragments = discover_fragments(
             folder, "video"
         )
-        run_video(folder, vid_basename, vid_fragments, seed=args.seed)
+        run_video(folder, vid_basename, vid_fragments, seed=args.seed,
+                  engine=args.engine)
 
         # Draft
         _draft(folder, img_basename)
@@ -824,7 +887,8 @@ def main():
         if args.mode == "image":
             run_image(folder, basename, fragments, seed=args.seed)
         else:
-            run_video(folder, basename, fragments, seed=args.seed)
+            run_video(folder, basename, fragments, seed=args.seed,
+                      engine=args.engine)
 
 
 if __name__ == "__main__":
