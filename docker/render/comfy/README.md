@@ -16,6 +16,7 @@
 | LTX-2.5 | Text-to-video | `video_ltx2_5_t2v.json` |
 | LTX-2.5 | Image-to-video | `video_ltx2_5_i2v.json` |
 | LTX-2.5 | Prompt + 2 fixed-frame images (FLF2V) | `video_ltx2_5_flf2v.json` |
+| Pika H3 Flex (MiniMax H3) | Reference-to-video/audio: 0–9 картинок + 0–3 аудио | `video_pika_h3_flex_ref2va.json` |
 
 Фактические ограничения по количеству изображений определяются содержимым workflow JSON.
 
@@ -31,6 +32,7 @@ project-root/
     ├── client.py            # ComfyUI HTTP client
     ├── workflow.py          # Workflow loader + Qwen adapters
     ├── ltx_video.py         # LTX-2.5 video adapters
+    ├── pika_h3.py           # Pika H3 Flex ref2va adapter
     ├── exceptions.py        # Custom exceptions
     ├── pipeline/            # готовые API-format workflow JSON
     ├── example/             # небольшие примеры использования библиотеки
@@ -170,6 +172,17 @@ result = flf2v.generate(
     duration=5.0,
     fps=24,
     output_path="transition.mp4",
+)
+
+# Pika H3 Flex — reference-to-video/audio (0..9 картинок, 0..3 аудио)
+ref2va = PikaH3Ref2VAAdapter()
+result = ref2va.generate(
+    prompt="...",
+    client=client,
+    images=["face.png", "station.png"],  # опционально, 0..9
+    audios=["theme.wav"],                # опционально, 0..3
+    duration=5.0,
+    output_path="ref2va.mp4",
 )
 ```
 

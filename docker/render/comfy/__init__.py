@@ -46,6 +46,7 @@ from comfy.ltx_video import (
     LTXI2VAdapter,
     LTXFLF2VAdapter,
 )
+from comfy.pika_h3 import PikaH3Ref2VAAdapter
 
 __all__ = [
     # Client
@@ -60,6 +61,7 @@ __all__ = [
     "LTXT2VAdapter",
     "LTXI2VAdapter",
     "LTXFLF2VAdapter",
+    "PikaH3Ref2VAAdapter",
     # Result
     "WorkflowResult",
     # Exceptions

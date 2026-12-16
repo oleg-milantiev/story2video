@@ -19,6 +19,7 @@ project-root/
     ├── client.py            # ComfyUI HTTP client
     ├── workflow.py          # Workflow loader + Qwen adapters
     ├── ltx_video.py         # LTX-2.5 video adapters
+    ├── pika_h3.py           # Pika H3 Flex ref2va adapter
     ├── exceptions.py        # Типизированные исключения
     ├── main.py              # CLI entry point
     ├── pipeline/            # готовые API-format workflow JSON
@@ -27,7 +28,8 @@ project-root/
     │   ├── image_qwen_image_2_1_turbo_image_edit.json
     │   ├── video_ltx2_5_t2v.json
     │   ├── video_ltx2_5_i2v.json
-    │   └── video_ltx2_5_flf2v.json
+    │   ├── video_ltx2_5_flf2v.json
+    │   └── video_pika_h3_flex_ref2va.json
     ├── example/             # примеры использования библиотеки
     │   ├── comfy.image.py
     │   ├── comfy.image.no.think.py
@@ -227,6 +229,25 @@ result = adapter.generate(
 )
 ```
 
+### Pika H3 Flex — Reference-to-Video/Audio
+
+```python
+from comfy import PikaH3Ref2VAAdapter
+
+adapter = PikaH3Ref2VAAdapter()
+result = adapter.generate(
+    prompt="...",
+    client=client,
+    images=["face.png", "station.png"],  # 0..9 картинок-референсов
+    audios=["theme.wav"],                # 0..3 аудио-референсов
+    duration=5.0,
+    portrait=False,   # optional
+    output_path="output.mp4",
+)
+```
+
+Без `images` и `audios` — режим text-to-video. Референсное видео пока не поддерживается.
+
 ## 10. Example scripts
 
 В `comfy/example/`:
@@ -245,6 +266,23 @@ result = adapter.generate(
 ```bash
 python3 -m pytest comfy/tests/ -v
 ```
+
+### Live-тесты Pika H3 REF2VA
+
+`comfy/tests/test_pika_h3_live.py` — интеграционные прогоны против живого
+ComfyUI (сервер недоступен или ассетов нет — тесты пропускаются):
+
+1. text-to-video (без референсов);
+2. одна картинка (image & prompt to video);
+3. две картинки (сцена + персонаж);
+4. картинка + звук (аудио обрезается ffmpeg под длительность клипа).
+
+```bash
+COMFY_URL_LIVE=http://192.168.2.70:8188 PIKA_TEST_OUT=/tmp/pika_tests/out \
+  python3 -m pytest comfy/tests/test_pika_h3_live.py -v -s
+```
+
+Генерация «дешёвая»: 0.3 Мп, ~1 с (39 кадров / 24 fps), фиксированный seed.
 
 Покрывают:
 - чтение COMFY_URL, приоритет CLI override

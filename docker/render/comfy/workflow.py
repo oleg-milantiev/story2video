@@ -313,6 +313,19 @@ class QwenEditAdapter:
 
         workflow = load_workflow(self.WORKFLOW)
 
+        # Зачистка demo-подключений исходного workflow: узлы 470/508
+        # предкачивлены в TextEncodeQwenImage21 и BatchImagesNode.
+        # Адаптер создаёт свои LoadImage, поэтому лишние слоты удаляются
+        # (иначе при 1 картинке в генерацию попадала бы demo-картинка).
+        for nid in ("470", "508"):
+            workflow.pop(nid, None)
+        te_inputs = workflow["459:474"]["inputs"]
+        for key in [k for k in te_inputs if k.startswith("images.image_")]:
+            del te_inputs[key]
+        batch_inputs = workflow["459:485"]["inputs"]
+        for key in [k for k in batch_inputs if k.startswith("images.image")]:
+            del batch_inputs[key]
+
         # Prompt
         set_node_input(workflow, self.PROMPT_SWITCH, "on_false", prompt)
 
