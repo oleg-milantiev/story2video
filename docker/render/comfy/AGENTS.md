@@ -294,6 +294,20 @@ COMFY_URL_LIVE=http://192.168.2.70:8188 PIKA_TEST_OUT=/tmp/pika_tests/out \
 - upload/download
 - CLI parsing и exit codes
 
+Файлы тестов:
+- `test_workflow.py` — loader/helpers workflow, иерархия исключений
+- `test_client.py` — ComfyClient с mock-сессией
+- `test_cli.py` — argparse main.py, exit codes, константы адаптеров
+- `test_qwen_adapters.py` — Qwen T2I/no-think/edit с фейковым клиентом
+  (подстановка промпта/seed/aspect, wiring картинок, зачистка demo-узлов
+  470/508, лимиты 1–9)
+- `test_ltx_video.py` — LTX T2V/I2V/FLF2V с фейковым клиентом
+  (`_duration_to_frames`, wiring, валидация keyframes: дубликаты,
+  out-of-range, сортировка, -1)
+- `test_pika_h3.py` — PikaH3Ref2VAAdapter с фейковым клиентом
+  (0–9 картинок, 0–3 аудио, t2v-режим, зачистка demo-референсов,
+  megapixels, коллизии ID)
+
 ### Интеграционные тесты на тестовом сервере
 
 `http://192.168.2.70:8188`
