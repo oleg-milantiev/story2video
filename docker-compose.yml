@@ -7,6 +7,8 @@ services:
     container_name: music
     volumes:
       - ./projects:/projects
+      # Для отладки: скрипты проекта монтируются в контейнер
+      - ./docker/music/app:/app/app
 
   render:
 #    build:
