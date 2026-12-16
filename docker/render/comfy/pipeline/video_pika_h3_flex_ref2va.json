@@ -20,7 +20,7 @@
   "115": {
     "inputs": {
       "aspect_ratio": "16:9 (Widescreen)",
-      "megapixels": 0.98,
+      "megapixels": 0.6,
       "multiple": 32
     },
     "class_type": "ResolutionSelector",
@@ -185,7 +185,7 @@
   },
   "131": {
     "inputs": {
-      "expression": "max(5, round(a * 24)) + (5 - (max(5, round(a * 24)) % 17)) % 17",
+      "expression": "max(5, round(a * 25)) + (5 - (max(5, round(a * 25)) % 17)) % 17",
       "values.a": [
         "132",
         0
@@ -308,7 +308,7 @@
   },
   "152": {
     "inputs": {
-      "fps": 24,
+      "fps": 25,
       "bit_depth": "auto",
       "color_space": "sRGB",
       "chroma_subsampling": "auto",
