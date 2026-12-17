@@ -40,6 +40,9 @@ DURATION_MARGIN = 0.25
 # Движок генерации видео: LTX i2v (по умолчанию) или Pika H3 (ref2va).
 VIDEO_ENGINES = ("ltx", "pika")
 
+# Частота кадров для idraft (слайдшоу из статичных изображений).
+IDRAFT_FPS = 25
+
 # Дополнение к видео-промпту для Pika H3: статическая часть о том,
 # что кадр — первый; аудио-часть добавляется динамически, если
 # сегментный wav найден на диске.
@@ -395,6 +398,171 @@ def _draft(folder: Path, basename: str):
     print(f"\nDraft длительность: {float(offset):.3f} с")
     print(f"Draft: {output_mp4}")
     print(f"FCPXML: {fcpxml}")
+
+
+def _srt_timestamp(seconds: float) -> str:
+    """Секунды -> таймкод SRT (HH:MM:SS,mmm)."""
+
+    ms_total = round(seconds * 1000)
+    h, rem = divmod(ms_total, 3600_000)
+    m, rem = divmod(rem, 60_000)
+    s, ms = divmod(rem, 1000)
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+
+def _idraft(folder: Path, basename: str, fragments: dict):
+    """Создаёт {basename}-idraft.mp4: слайдшоу из статичных изображений
+    сегментов поверх оригинального MP3.
+
+    Изображение {basename}-{N}.png показывается от начала до конца
+    тайминга сегмента N (тайминг читается из секции `## Time` файла
+    `{basename}-{N}-prompt-video.md`, при отсутствии — из
+    `{basename}-{N}-segment.md`). Звук — оригинальный MP3 целиком,
+    накладывается один раз. Дополнительно создаётся
+    {basename}-idraft.srt (титр — имя png-файла без расширения на
+    время каждого сегмента) и вшивается в mp4 дорожкой mov_text.
+    """
+
+    # --- Проверяем наличие базового MP3 ---
+    mp3_path = folder / f"{basename}.mp3"
+    if not mp3_path.is_file():
+        raise RuntimeError(f"Не найден файл: {mp3_path}")
+
+    def to_seconds(timestamp):
+        h, m, rest = timestamp.split(":")
+        s, ms = rest.split(".")
+        return int(h) * 3600 + int(m) * 60 + int(s) + int(ms) / 1000
+
+    # --- Собираем png + тайминги сегментов ---
+    segments = []  # [(png_path, start_sec, end_sec), ...]
+    for number in sorted(fragments):
+        png_path = folder / f"{basename}-{number:03d}.png"
+        if not png_path.is_file():
+            raise RuntimeError(f"Не найдено изображение: {png_path.name}")
+
+        md_path = folder / f"{basename}-{number:03d}-prompt-video.md"
+        if not md_path.is_file():
+            md_path = folder / f"{basename}-{number:03d}-segment.md"
+        if not md_path.is_file():
+            raise RuntimeError(
+                f"Не найден MD с таймингом для сегмента {number:03d}"
+            )
+
+        content = md_path.read_text(encoding="utf-8")
+        timing = re.search(
+            r"\[(\d{2}:\d{2}:\d{2}\.\d{3})\s*-\s*"
+            r"(\d{2}:\d{2}:\d{2}\.\d{3})\s*\|\s*",
+            content,
+        )
+        if not timing:
+            raise ValueError(f"Не найден тайминг в {md_path.name}")
+
+        start_sec = to_seconds(timing.group(1))
+        end_sec = to_seconds(timing.group(2))
+        if end_sec <= start_sec:
+            raise ValueError(
+                f"Некорректный тайминг в {md_path.name}: "
+                f"конец {end_sec} не позже начала {start_sec}"
+            )
+
+        segments.append((png_path, start_sec, end_sec))
+
+    # --- Параметры видео берём из первого изображения ---
+    result = subprocess.run(
+        [
+            "ffprobe",
+            "-v", "error",
+            "-select_streams", "v:0",
+            "-show_entries", "stream=width,height",
+            "-of", "json",
+            str(segments[0][0]),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    stream = (json.loads(result.stdout).get("streams") or [{}])[0]
+    width = int(stream.get("width") or 0)
+    height = int(stream.get("height") or 0)
+    if width <= 0 or height <= 0:
+        raise RuntimeError(
+            f"Не определены размеры изображения: {segments[0][0].name}"
+        )
+    width -= width % 2
+    height -= height % 2
+
+    # --- Одна команда ffmpeg: N статичных входов + MP3 ---
+    count = len(segments)
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "warning", "-y"]
+    for png_path, start_sec, end_sec in segments:
+        duration = end_sec - start_sec
+        cmd += ["-loop", "1", "-t", f"{duration:.3f}", "-i", str(png_path)]
+    cmd += ["-i", str(mp3_path)]
+
+    filter_parts = [
+        f"[{i}:v]fps={IDRAFT_FPS},scale={width}:{height},"
+        f"setsar=1,format=yuv420p[v{i}]"
+        for i in range(count)
+    ]
+    filter_parts.append(
+        "".join(f"[v{i}]" for i in range(count))
+        + f"concat=n={count}:v=1:a=0[vout]"
+    )
+
+    output_mp4 = folder / f"{basename}-idraft.mp4"
+    print(
+        f"\nСклейка слайдшоу: {count} изображений -> {output_mp4.name}"
+    )
+
+    cmd += [
+        "-filter_complex", ";".join(filter_parts),
+        "-map", "[vout]",
+        "-map", f"{count}:a",
+        "-c:v", "libx264",
+        "-preset", "medium",
+        "-crf", "18",
+        "-c:a", "aac",
+        "-b:a", "192k",
+        "-ar", "48000",
+        "-ac", "2",
+        "-movflags", "+faststart",
+        str(output_mp4),
+    ]
+
+    subprocess.run(cmd, check=True, capture_output=True, text=True)
+    print(f"  Готово: {output_mp4.name}")
+
+    # --- Титры: имя png-файла на время каждого сегмента (SRT -> mov_text) ---
+    srt_path = folder / f"{basename}-idraft.srt"
+    srt_blocks = []
+    for i, (png_path, start_sec, end_sec) in enumerate(segments, 1):
+        srt_blocks.append(
+            f"{i}\n"
+            f"{_srt_timestamp(start_sec)} --> {_srt_timestamp(end_sec)}\n"
+            f"{png_path.stem}\n"
+        )
+    srt_path.write_text("\n".join(srt_blocks), encoding="utf-8")
+    print(f"  Готово: {srt_path.name}")
+
+    print(f"\nВшивание титров: {output_mp4.name}")
+    subtitled_mp4 = folder / f"{basename}-idraft-subtitled.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-hide_banner", "-loglevel", "warning", "-y",
+            "-i", str(output_mp4),
+            "-i", str(srt_path),
+            "-c", "copy",
+            "-c:s", "mov_text",
+            "-movflags", "+faststart",
+            str(subtitled_mp4),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    subtitled_mp4.replace(output_mp4)
+    print(f"  Готово: {output_mp4.name} (с титрами)")
 
 
 def _probe_audio(path: Path) -> tuple[Fraction, int]:
@@ -808,9 +976,10 @@ def main():
 
     parser.add_argument(
         "--mode",
-        choices=["all", "image", "video", "draft"],
+        choices=["all", "image", "video", "draft", "idraft"],
         default="all",
-        help="Режим генерации: all (по умолчанию), image, video или draft.",
+        help="Режим генерации: all (по умолчанию), image, video, draft "
+        "или idraft (слайдшоу из png поверх MP3, без генерации видео).",
     )
 
     parser.add_argument(
@@ -838,6 +1007,13 @@ def main():
     if args.mode == "draft":
         basename, _ = discover_fragments(folder, "image")
         _draft(folder, basename)
+        return
+
+    if args.mode == "idraft":
+        idraft_basename, idraft_fragments = discover_fragments(
+            folder, "image"
+        )
+        _idraft(folder, idraft_basename, idraft_fragments)
         return
 
     if args.mode == "all":
