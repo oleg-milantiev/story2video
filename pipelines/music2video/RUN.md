@@ -98,6 +98,22 @@ docker compose run --rm music python /app/app/segmentation.py borzov
 ./02_prompt.sh borzov
 ```
 
+### Персонажи (необязательно, но полезно для консистентности)
+
+`characters.py` анализирует `{basename}-000-segment.md` (композиция и
+озвучка), находит персонажей, чья линия проходит через всё повествование
+(не более 9), и для каждого создаёт `{basename}-character-{N}.md`:
+визуальное описание на русском (лицо, причёска, одежда — для человека;
+порода, окрас — для животного; марка, цвет — для транспорта и т.п.) и
+раздел «Image Prompt» — промпт на английском для Qwen Image (общий план,
+нейтральный фон, равномерное освещение, спереди-сбоку). Изображения
+персонажей генерирует `render.py --mode character` (см. шаг 3):
+начальный кадр, close look и виды сбоку/сзади.
+
+```bash
+docker compose run --rm prompt python /app/characters.py /projects/borzov
+```
+
 ---
 
 ## Шаг 3 — render.py: генерация изображений и видео
@@ -117,6 +133,8 @@ docker compose run --rm music python /app/app/segmentation.py borzov
 | `image` | Только генерация изображений (PNG) |
 | `video` | Только генерация видео (MP4) |
 | `draft` | Генерация draft.mp4 и fcpxml файлов |
+| `idraft` | Слайдшоу из готовых `{basename}-NNN.png` поверх MP3 |
+| `character` | Изображения персонажей из `{basename}-character-N.md`: начальный кадр `{basename}-character-N.png` (Qwen Image t2i), close look `-close.png` и виды `-side.png` / `-back.png` (Qwen Image edit поверх начального кадра) |
 
 Если режим не указан — используется `all` (по умолчанию):
 
@@ -132,6 +150,9 @@ docker compose run --rm music python /app/app/segmentation.py borzov
 
 # Только черновик
 ./03_render.sh borzov --mode draft
+
+# Изображения персонажей (начальный кадр + close look + виды)
+./03_render.sh borzov --mode character
 ```
 
 ### Seed

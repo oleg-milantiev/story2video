@@ -9,6 +9,7 @@
 - клиент OpenAI и отладочные дампы запросов;
 - разбор voice.md, форматирование и парсинг таймингов;
 - схема, валидация и ретраи плана сегментов (инструмент `plan`);
+- схема, валидация и ретраи описания персонажей (инструмент `character`);
 - описание пересечения сегмента с голосом для segment.md.
 """
 
@@ -42,6 +43,61 @@ TIME_HEADER_RE = re.compile(
     r"\[(\d{2}):(\d{2}):(\d{2}\.\d{3})\s*-\s*"
     r"(\d{2}):(\d{2}):(\d{2}\.\d{3})\s*\|"
 )
+
+CHARACTER_TOOL_SCHEMA = [
+    {
+        "type": "function",
+        "function": {
+            "name": "character",
+            "description": (
+                "Описание персонажа для консистентного ролика: кто это "
+                "и его визуальные параметры."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "description": (
+                            "Короткое имя персонажа на русском: кто это "
+                            "(например «Парень», «Девушка», «Лошадка», "
+                            "«Красный грузовик»)."
+                        ),
+                    },
+                    "type": {
+                        "type": "string",
+                        "description": (
+                            "Тип персонажа: человек, животное, транспорт, "
+                            "предмет, другое."
+                        ),
+                    },
+                    "role": {
+                        "type": "string",
+                        "description": (
+                            "Роль в повествовании песни на русском: где "
+                            "и как персонаж проходит через сюжет."
+                        ),
+                    },
+                    "description": {
+                        "type": "string",
+                        "description": (
+                            "Визуальное описание на русском, достаточное для "
+                            "генерации однозначного промпта: для человека — "
+                            "возраст, рост, телосложение, лицо, ЦВЕТ ГЛАЗ, "
+                            "цвет и длина волос, причёска, одежда (верх, "
+                            "низ, обувь), аксессуары, приметы; для животного "
+                            "— порода, окрас, размер; для транспорта — "
+                            "марка, цвет, тип; для предмета — форма, цвет, "
+                            "фактура."
+                        ),
+                    },
+                },
+                "required": ["name", "type", "role", "description"],
+                "additionalProperties": False,
+            },
+        },
+    }
+]
 
 PLAN_TOOL_SCHEMA = [
     {
@@ -342,6 +398,79 @@ def request_plan(
         return fixed
     raise RuntimeError(
         f"План сегментов: {MAX_VALIDATION_RETRIES} попыток, последняя "
+        f"ошибка: {last_error}"
+    )
+
+
+# Латиница, допустимая в русских текстах (единичные заимствования,
+# которые модель вставляет осознанно); всё остальное — ошибка.
+LATIN_ALLOWED = frozenset()
+
+
+def validate_language(text: str, field: str) -> None:
+    """Проверка, что текст написан только по-русски.
+
+    Модель иногда «залипает» и пишет гибриды вроде «miловатый» или
+    вставляет английские слова в русский текст («с slightly вытянутым»).
+    Ошибка ValueError — для ретрая запроса.
+    """
+    m = re.search(
+        r"[а-яА-ЯёЁ][A-Za-z]+|[A-Za-z]{2,}[а-яА-ЯёЁ]", text
+    )
+    if m:
+        raise ValueError(
+            f"Поле '{field}' содержит смешанное кириллицей/латиницей "
+            f"слово «{m.group()}» — пиши только на одном языке."
+        )
+    latin_words = [
+        w for w in re.findall(r"[A-Za-z]{3,}", text)
+        if w.lower() not in LATIN_ALLOWED
+    ]
+    if latin_words:
+        raise ValueError(
+            f"Поле '{field}' содержит английские слова "
+            f"«{'», «'.join(latin_words)}» — пиши строго на русском."
+        )
+
+
+def validate_character(args: dict) -> dict:
+    """Валидация аргументов инструмента character; ошибки — ValueError."""
+    fields = ("name", "type", "role", "description")
+    for field in fields:
+        value = str(args.get(field, "")).strip()
+        if not value:
+            raise ValueError(f"Пустое поле '{field}'")
+        validate_language(value, field)
+    return {field: str(args[field]).strip() for field in fields}
+
+
+def request_character(
+    client,
+    model: str,
+    system_prompt: str,
+    user: str,
+    tools: list[dict],
+) -> dict:
+    """Один персонаж: запрос инструмента `character` с ретраями
+    при ошибках валидации полей. Возвращает очищенные поля.
+    """
+    last_error = ""
+    for attempt in range(1, MAX_VALIDATION_RETRIES + 1):
+        print(f"LLM request (персонаж, попытка {attempt})...")
+        try:
+            args = request_tool(client, model, system_prompt, user, tools)
+            return validate_character(args)
+        except ValueError as exc:
+            last_error = str(exc)
+            print(f"  Ошибка валидации: {last_error}")
+            if attempt < MAX_VALIDATION_RETRIES:
+                user = (
+                    f"{user}\n\nПрошлый ответ не прошёл валидацию: "
+                    f"{last_error}. Исправь ошибку и вызови инструмент "
+                    "character заново со всеми четырьмя полями."
+                )
+    raise RuntimeError(
+        f"Персонаж: {MAX_VALIDATION_RETRIES} попыток, последняя "
         f"ошибка: {last_error}"
     )
 

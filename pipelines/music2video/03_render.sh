@@ -1,7 +1,7 @@
 #!/bin/sh
 
 # Передаёт все аргументы в render.py:
-#   ./03_render.sh <проект> [--mode all|image|video|draft] [--engine ltx|pika] [--seed N]
+#   ./03_render.sh <проект> [--mode all|image|video|draft|idraft|character] [--engine ltx|pika] [--seed N]
 #
 # Движок генерации видео по умолчанию — pika (Pika H3 ref2va):
 # кадр подаётся первым изображением, сегментный wav (если есть) —

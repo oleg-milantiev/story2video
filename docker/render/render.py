@@ -19,6 +19,7 @@ if str(_PKG) not in sys.path:
 from comfy import (
     ComfyClient,
     QwenT2IAdapter,
+    QwenEditAdapter,
     LTXI2VAdapter,
     PikaH3Ref2VAAdapter,
     ComfyError,
@@ -27,10 +28,42 @@ from comfy import (
 # Имена файлов:
 # {basename}-{num}-prompt-image.md
 # {basename}-{num}-prompt-video.md
+# {basename}-character-{N}.md  (описание персонажа)
+# {basename}-character-{N}.png / -close.png  (результат режима character)
+# {basename}-{num}-edit.png  (результат режима edit; режим video
+#                             использует его как первый кадр, если есть)
 
 FILE_RE = re.compile(
     r"^(?P<basename>.+)-(?P<num>\d{3})-prompt-(?P<mode>image|video)\.md$"
 )
+
+# Файл описания персонажа: {basename}-character-{N}.md
+CHARACTER_FILE_RE = re.compile(
+    r"^(?P<basename>.+)-character-(?P<num>\d+)\.md$"
+)
+
+# Ракурсы персонажа, генерируемые через Qwen Image Edit поверх
+# исходного кадра {basename}-character-{N}.png. Ключ — суффикс файла,
+# значение — инструкция редактирования (английский промпт).
+CHARACTER_VIEWS = {
+    "side": (
+        "Rotate the camera around the character to a side view profile "
+        "(full body, 90 degrees to the left). Keep the character's face, "
+        "hair, outfit, colors, proportions and every accessory exactly "
+        "the same as in <image_1>. Same plain neutral background, same "
+        "even soft uniform lighting, same camera distance and full-body "
+        "framing. Do not change the character design."
+    ),
+    "back": (
+        "Rotate the camera around the character to a full back view "
+        "(full body, seen from behind). Keep the character's hair, "
+        "outfit, colors, proportions and every accessory exactly the "
+        "same as in <image_1>, showing the back of the head, clothes "
+        "and shoes. Same plain neutral background, same even soft "
+        "uniform lighting, same camera distance and full-body framing. "
+        "Do not change the character design."
+    ),
+}
 
 # LTX генерирует видео чуть короче запрошенной длительности, поэтому
 # всегда запрашиваем с запасом. Излишек подрезается на этапе draft
@@ -784,6 +817,170 @@ def _make_fcpxml(mp4_files: list[Path], durations: list[float], starts: list[flo
 """
 
 
+def read_character_prompt(path: Path) -> str:
+    """Английский промпт для Qwen Image из раздела «Image Prompt»
+    файла описания персонажа."""
+    content = path.read_text(encoding="utf-8")
+    match = re.search(
+        r"##\s*Image\s+Prompt\s*\n(.*?)(?=\n## |\Z)",
+        content,
+        re.DOTALL | re.IGNORECASE,
+    )
+    if not match:
+        raise ValueError(
+            f"Не найден раздел «Image Prompt» в {path.name}"
+        )
+    prompt = match.group(1).strip()
+    if not prompt:
+        raise ValueError(f"Пустой промпт в {path.name}")
+    return prompt
+
+
+def discover_characters(folder: Path):
+    """Находит все {basename}-character-{N}.md и группирует по basename.
+
+    Возвращает basename и словарь {номер: путь}. Нумерация N — целое
+    число (не три цифры, в отличие от сегментов).
+    """
+    characters: dict[str, dict[int, Path]] = {}
+
+    for path in folder.glob("*.md"):
+        match = CHARACTER_FILE_RE.match(path.name)
+        if not match:
+            continue
+        basename = match.group("basename")
+        number = int(match.group("num"))
+        characters.setdefault(basename, {})[number] = path
+
+    if not characters:
+        raise RuntimeError(
+            f"Не найдены файлы *-character-N.md в {folder}. "
+            "Сначала запусти characters.py."
+        )
+
+    if len(characters) > 1:
+        names = ", ".join(sorted(characters))
+        raise RuntimeError(
+            f"В папке обнаружено несколько basename: {names}. "
+            "Используй отдельную папку для каждого ролика."
+        )
+
+    basename = next(iter(characters))
+    return basename, characters[basename]
+
+
+def run_character(folder: Path, basename: str, characters: dict,
+                  seed: int | None = None):
+    """Генерирует изображения персонажей через ComfyUI.
+
+    Для каждого {basename}-character-{N}.md:
+
+    1. Qwen Image text-to-image по разделу «Image Prompt» — начальный
+       кадр {basename}-character-{N}.png.
+    2. Qwen Image Edit поверх начального кадра — close look
+       ({basename}-character-{N}-close.png): для человека это лицо,
+       для других типов персонажей — характерная крупная деталь.
+    3. Qwen Image Edit поверх начального кадра — виды сбоку
+       (-side.png) и сзади (-back.png).
+
+    Уже готовые файлы пропускаются — генерацию можно прерывать
+    и возобновлять.
+    """
+    client = ComfyClient()
+    t2i = QwenT2IAdapter()
+    edit = QwenEditAdapter()
+
+    try:
+        print(f"\nGenerating characters: {basename}")
+        print(f"Characters: {len(characters)}\n")
+
+        for number in sorted(characters):
+            md_path = characters[number]
+            image_path = folder / f"{basename}-character-{number}.png"
+            close_path = folder / f"{basename}-character-{number}-close.png"
+
+            # --- Этап 1: начальный кадр (text-to-image) ---
+            if image_path.exists():
+                print(
+                    f"[{number}] SKIP: {image_path.name} уже существует"
+                )
+            else:
+                prompt = read_character_prompt(md_path)
+                print(f"[{number}] Генерация начального кадра {image_path.name}")
+                result = t2i.generate(
+                    prompt=prompt,
+                    client=client,
+                    seed=seed,
+                    output_path=str(image_path),
+                )
+                print(f"  OK: {image_path.name} ({result.size_bytes} bytes)")
+
+            # Тип персонажа — для close look (лицо у человека,
+            # крупная деталь у остальных).
+            character_type = "человек"
+            type_match = re.search(
+                r"##\s*Тип\s*\n+([^\n]+)",
+                md_path.read_text(encoding="utf-8"),
+            )
+            if type_match:
+                character_type = type_match.group(1).strip().lower()
+
+            if "человек" in character_type or "human" in character_type:
+                close_subject = (
+                    "a close-up portrait of the character's face"
+                )
+            else:
+                close_subject = (
+                    "a close-up view of the character's most characteristic "
+                    "detail (face or head for animals, front grille and "
+                    "headlights for vehicles, the object itself for items)"
+                )
+
+            # --- Этап 2: close look (image edit) ---
+            if close_path.exists():
+                print(f"[{number}] SKIP: {close_path.name} уже существует")
+            else:
+                close_prompt = (
+                    f"Using <image_1> as the exact reference, generate "
+                    f"{close_subject} of this exact character. Keep the "
+                    f"face, skin tone, eye color, hair, and all facial "
+                    f"details consistent with <image_1>. Same plain "
+                    f"neutral background, same even soft uniform lighting. "
+                    f"Photorealistic, sharp focus on the character."
+                )
+                print(f"[{number}] Генерация close look {close_path.name}")
+                result = edit.generate(
+                    prompt=close_prompt,
+                    images=[str(image_path)],
+                    client=client,
+                    seed=seed,
+                    output_path=str(close_path),
+                )
+                print(f"  OK: {close_path.name} ({result.size_bytes} bytes)")
+
+            # --- Этап 3: виды сбоку и сзади (image edit) ---
+            for view, instruction in CHARACTER_VIEWS.items():
+                view_path = folder / (
+                    f"{basename}-character-{number}-{view}.png"
+                )
+                if view_path.exists():
+                    print(f"[{number}] SKIP: {view_path.name} уже существует")
+                    continue
+                print(f"[{number}] Генерация вида {view}: {view_path.name}")
+                result = edit.generate(
+                    prompt=instruction,
+                    images=[str(image_path)],
+                    client=client,
+                    seed=seed,
+                    output_path=str(view_path),
+                )
+                print(f"  OK: {view_path.name} ({result.size_bytes} bytes)")
+
+        print(f"\nГотово: персонажи в {folder}")
+    finally:
+        client.close()
+
+
 def run_image(folder: Path, basename: str, fragments: dict, seed: int | None = None):
     """Генерирует изображения для всех фрагментов через ComfyUI."""
 
@@ -826,6 +1023,162 @@ def run_image(folder: Path, basename: str, fragments: dict, seed: int | None = N
         print(f"\nAll images generated: {generated}, skipped: {skipped}")
     finally:
         client.close()
+
+
+# Регулярки разбора разделов «Edit»/«Images» в *-prompt-image.md.
+EDIT_SECTION_RE = re.compile(
+    r"##\s*Edit\s*[—-]\s*Qwen Image Edit\s*\n(.*?)(?=\n## |\Z)",
+    re.DOTALL,
+)
+IMAGES_SECTION_RE = re.compile(
+    r"##\s*Images\s*\n(.*?)(?=\n## |\Z)",
+    re.DOTALL,
+)
+IMAGE_REF_RE = re.compile(
+    r"\{\s*image:\s*(?P<image>\d+)\s*,\s*person:\s*(?P<person>\d+)"
+    r"\s*,\s*look:\s*(?P<look>\w+)\s*\}"
+)
+
+
+def read_edit_sections(path: Path):
+    """Разделы «Edit — Qwen Image Edit» и «Images» из MD-файла кадра.
+
+    Возвращает (edit_prompt, images) — текст промпта редактирования
+    и список {image, person, look}; если разделов нет — (None, None).
+    """
+    content = path.read_text(encoding="utf-8")
+    edit_match = EDIT_SECTION_RE.search(content)
+    images_match = IMAGES_SECTION_RE.search(content)
+    if not edit_match or not images_match:
+        return None, None
+    edit_prompt = edit_match.group(1).strip()
+    images = [
+        {
+            "image": int(m.group("image")),
+            "person": int(m.group("person")),
+            "look": m.group("look"),
+        }
+        for m in IMAGE_REF_RE.finditer(images_match.group(1))
+    ]
+    if not edit_prompt or not images:
+        return None, None
+    return edit_prompt, images
+
+
+def run_edit(folder: Path, basename: str, fragments: dict,
+             seed: int | None = None):
+    """Редактирование кадров с персонажами через Qwen Image Edit.
+
+    Сканирует все {basename}-{NNN}-prompt-image.md. Если в файле есть
+    разделы «Edit — Qwen Image Edit» и «Images» — запускает
+    редактирование: первым изображением идёт исходный кадр
+    {basename}-{NNN}.png (он же <image_1>), далее — png-образы
+    персонажей, уже залитые в comfy/input режимами character/image.
+    Результат сохраняется в {basename}-{NNN}-edit.png и заливается
+    в comfy/input — режим video использует его как первый кадр.
+
+    Режим активен, только если существует картинка хотя бы одного
+    (первого) персонажа: {basename}-character-1.png.
+    """
+    first_character_png = folder / f"{basename}-character-1.png"
+    if not first_character_png.is_file():
+        raise RuntimeError(
+            f"Режим edit недоступен: нет изображения первого персонажа "
+            f"{first_character_png.name}. Сначала запусти --mode character."
+        )
+
+    # Образы персонажей: person -> look -> путь. Адаптер edit сам
+    # загружает каждый png в comfy/input при вызове — ручная загрузка
+    # не нужна.
+    looks_by_person: dict[int, dict[str, Path]] = {}
+    for png_path in sorted(folder.glob(f"{basename}-character-*.png")):
+        m = re.match(
+            rf"^{re.escape(basename)}-character-(?P<person>\d+)"
+            rf"(?P<suffix>-close|-side|-back)?\.png$",
+            png_path.name,
+        )
+        if not m:
+            continue
+        person = int(m.group("person"))
+        look = {
+            "": "front", "-close": "close",
+            "-side": "side", "-back": "back",
+        }[m.group("suffix") or ""]
+        looks_by_person.setdefault(person, {})[look] = png_path
+
+    client = ComfyClient()
+    edit_adapter = QwenEditAdapter()
+
+    try:
+        print(f"\nEditing frames: {basename}")
+
+        generated = 0
+        skipped = 0
+        no_edit = 0
+
+        for number in sorted(fragments):
+            md_path = fragments[number]
+            edit_path = folder / f"{basename}-{number:03d}-edit.png"
+
+            edit_prompt, images = read_edit_sections(md_path)
+            if edit_prompt is None:
+                no_edit += 1
+                continue
+
+            if edit_path.exists():
+                print(f"[{number:03d}] SKIP: {edit_path.name} уже существует")
+                skipped += 1
+                continue
+
+            source_path = folder / f"{basename}-{number:03d}.png"
+            if not source_path.is_file():
+                raise RuntimeError(
+                    f"[{number:03d}] Нет исходного кадра "
+                    f"{source_path.name} — сначала запусти --mode image."
+                )
+
+            # Линейная логика: <image_1> — исходный кадр сцены,
+            # N-й элемент массива Images — это <image_{N+1}> (png
+            # персонажа person в ракурсе look). Порядок элементов
+            # массива и есть порядок изображений, подаваемых в edit.
+            input_images = [source_path]
+            for item in images:
+                person = item["person"]
+                look = item["look"]
+                if person not in looks_by_person:
+                    raise RuntimeError(
+                        f"[{number:03d}] В Images указан персонаж {person}, "
+                        f"но его образов нет в {folder}."
+                    )
+                if look not in looks_by_person[person]:
+                    available = ", ".join(sorted(looks_by_person[person]))
+                    raise RuntimeError(
+                        f"[{number:03d}] У персонажа {person} нет образа "
+                        f"{look!r} (доступны: {available})."
+                    )
+                input_images.append(looks_by_person[person][look])
+
+            print(
+                f"[{number:03d}] Редактирование: "
+                f"{len(input_images)} изображений -> {edit_path.name}"
+            )
+            result = edit_adapter.generate(
+                prompt=edit_prompt,
+                images=[str(p) for p in input_images],
+                client=client,
+                seed=seed,
+                output_path=str(edit_path),
+            )
+            print(f"  OK: {edit_path.name} ({result.size_bytes} bytes)")
+            generated += 1
+
+        print(
+            f"\nAll edits generated: {generated}, skipped: {skipped}, "
+            f"без разделов Edit: {no_edit}"
+        )
+    finally:
+        client.close()
+
 
 def run_video(folder: Path, basename: str, fragments: dict,
               seed: int | None = None, engine: str = "ltx"):
@@ -911,8 +1264,14 @@ def run_video(folder: Path, basename: str, fragments: dict,
                 continue
 
             md_path = fragments[number]
-            image_name = f"{basename}-{number:03d}.png"
-            image_path = folder / image_name
+            # Если режим edit создал отредактированный кадр
+            # {basename}-{NNN}-edit.png, видео основывается на нём;
+            # иначе — на исходном {basename}-{NNN}.png.
+            edit_path = folder / f"{basename}-{number:03d}-edit.png"
+            image_path = folder / f"{basename}-{number:03d}.png"
+            if edit_path.is_file():
+                image_path = edit_path
+            image_name = image_path.name
 
             prompt = read_prompt(md_path, "video")
 
@@ -978,10 +1337,15 @@ def main():
 
     parser.add_argument(
         "--mode",
-        choices=["all", "image", "video", "draft", "idraft"],
+        choices=["all", "image", "video", "draft", "idraft", "character", "edit"],
         default="all",
-        help="Режим генерации: all (по умолчанию), image, video, draft "
-        "или idraft (слайдшоу из png поверх MP3, без генерации видео).",
+        help="Режим генерации: all (по умолчанию), image, video, draft, "
+        "idraft (слайдшоу из png поверх MP3, без генерации видео), "
+        "character (изображения персонажей из *-character-N.md: "
+        "начальный кадр, close look, виды сбоку и сзади) или edit "
+        "(редактирование кадров с персонажами через Qwen Image Edit по "
+        "разделам Edit/Images в *-prompt-image.md; активен, если есть "
+        "картинка первого персонажа).",
     )
 
     parser.add_argument(
@@ -1018,12 +1382,47 @@ def main():
         _idraft(folder, idraft_basename, idraft_fragments)
         return
 
+    if args.mode == "character":
+        char_basename, characters = discover_characters(folder)
+        numbers = sorted(characters)
+        print(f"Folder:    {folder}")
+        print(f"Basename:  {char_basename}")
+        print(f"Mode:      {args.mode}")
+        print(f"Characters: {len(numbers)}")
+        run_character(folder, char_basename, characters, seed=args.seed)
+        return
+
+    if args.mode == "edit":
+        basename, fragments = discover_fragments(folder, "image")
+        print(f"Folder:    {folder}")
+        print(f"Basename:  {basename}")
+        print(f"Mode:      {args.mode}")
+        print(f"Fragments: {len(fragments)}")
+        run_edit(folder, basename, fragments, seed=args.seed)
+        return
+
     if args.mode == "all":
+        # Персонажи — необязательный этап: если *-character-N.md нет,
+        # генерация персонажей просто пропускается и all не прерывается.
+        try:
+            char_basename, characters = discover_characters(folder)
+        except RuntimeError as exc:
+            print(f"\nПерсонажи пропущены: {exc}")
+        else:
+            run_character(folder, char_basename, characters, seed=args.seed)
+
         # Image-фрагменты
         img_basename, img_fragments = discover_fragments(
             folder, "image"
         )
         run_image(folder, img_basename, img_fragments, seed=args.seed)
+
+        # Edit-фрагменты — между image и video; активен, только если
+        # есть картинка первого персонажа (иначе просто пропускается).
+        if (folder / f"{img_basename}-character-1.png").is_file():
+            run_edit(folder, img_basename, img_fragments, seed=args.seed)
+        else:
+            print("\nEdit пропущен: нет изображения первого персонажа")
 
         # Video-фрагменты
         vid_basename, vid_fragments = discover_fragments(
