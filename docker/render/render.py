@@ -138,10 +138,12 @@ def _draft(folder: Path, basename: str):
     Звук накладывается один раз в конце.
     """
 
-    # --- Находим все MP4 фрагменты (исключая draft и video) ---
+    # --- Находим все MP4 фрагменты (исключая draft, idraft и video) ---
     mp4_files = sorted(
         p for p in folder.glob(f"{basename}-*.mp4")
         if not p.name.endswith("-draft.mp4")
+        and not p.name.endswith("-idraft.mp4")
+        and not p.name.endswith("-idraft-subtitled.mp4")
         and "-video.mp4" not in p.name
     )
 

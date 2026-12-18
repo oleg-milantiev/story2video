@@ -100,7 +100,7 @@ class PikaH3Ref2VAAdapter:
         megapixels: Optional[float] = None,
         seed: Optional[int] = None,
         output_path: Optional[str] = None,
-        max_wait: float = 1800.0,
+        max_wait: float = 3600.0,
     ) -> WorkflowResult:
         images = list(images or [])
         audios = list(audios or [])
