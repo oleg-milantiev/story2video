@@ -8,7 +8,8 @@
 файл есть: обзор композиции и озвучки), контекст текущего сегмента
 и соседних (предыдущий и следующий, если есть), с акцентом на
 текущем. Результат — {basename}-NNN-prompt-image.md и
-{basename}-NNN-prompt-video.md.
+{basename}-NNN-prompt-video.md. Сегменты, у которых уже есть оба
+фрагмента, пропускаются (без перезаписи).
 
 Требует системный промпт, подготовленный
 docker/prompt/app/plan_music.py или docker/prompt/app/plan_voice.py
@@ -392,7 +393,19 @@ def main():
         print("Обзор: 000-segment.md не найден — запрос без общего описания")
 
     total = len(segments)
+    skipped = 0
     for index, (number, segment_path) in enumerate(segments):
+        # Пропускаем сегменты, у которых уже есть оба MD-фрагмента.
+        image_path = folder / f"{basename}-{number:03d}-prompt-image.md"
+        video_path = folder / f"{basename}-{number:03d}-prompt-video.md"
+        if image_path.is_file() and video_path.is_file():
+            print(
+                f"\n[{index + 1}/{total}] {segment_path.name} — "
+                "пропущен (фрагменты уже существуют)"
+            )
+            skipped += 1
+            continue
+
         current_md = segment_path.read_text(encoding="utf-8")
         start, end = parse_time_header(current_md)
         prev_md = (
@@ -416,7 +429,10 @@ def main():
         write_fragment(folder, basename, number, data, voice=voice)
         print(f"  inote: {data['inote']}")
 
-    print(f"\nГотово! Сохранено фрагментов: {total}")
+    print(
+        f"\nГотово! Сохранено фрагментов: {total - skipped}"
+        + (f", пропущено: {skipped}" if skipped else "")
+    )
 
 
 if __name__ == "__main__":
