@@ -81,10 +81,12 @@ TOOL_SCHEMA = [
                     "edit": {
                         "type": "string",
                         "description": (
-                            "Английский промпт-редактирование для Qwen Image "
-                            "edit: замены персонажей на заранее заготовленные "
-                            "изображения со ссылками <image_N>; пусто, если "
-                            "персонажей в кадре нет."
+                            "Английский промпт альтернативной генерации "
+                            "стартового кадра для Qwen Image edit: повтор "
+                            "промпта iprompt, где персонажи заданы "
+                            "фразами вида 'pose and emotion variation of "
+                            "<image_N>' без описания их внешности. "
+                            "Заполняется всегда."
                         ),
                     },
                     "images": {
@@ -93,7 +95,7 @@ TOOL_SCHEMA = [
                             "Ссылки на изображения персонажей для поля "
                             "edit: какой образ какого персонажа в каком "
                             "ракурсе используется; пустой массив, если "
-                            "замен персонажей нет."
+                            "персонажей в кадре нет. Заполняется всегда."
                         ),
                         "items": {
                             "type": "object",
@@ -102,7 +104,8 @@ TOOL_SCHEMA = [
                                     "type": "integer",
                                     "description": (
                                         "Номер изображения <image_N> в "
-                                        "промпте edit."
+                                        "промпте edit (начинается с 2; "
+                                        "<image_1> — чёрная заглушка)."
                                     ),
                                 },
                                 "person": {
@@ -122,7 +125,7 @@ TOOL_SCHEMA = [
                         },
                     },
                 },
-                "required": ["start", "end", "inote", "iprompt", "vnote", "vprompt"],
+                "required": ["start", "end", "inote", "iprompt", "vnote", "vprompt", "edit", "images"],
                 "additionalProperties": False,
             },
         },
@@ -164,8 +167,8 @@ VISUALIZE_TASK = """# ОПИСАНИЕ СИГМЕНТА
   других языках (английского и любого иного).
 - Если в папке проекта есть описания персонажей (файлы
   {basename}-character-N.md, приложены к системному промпту), опирайся
-  на них в описании сцен и заполни поля `edit` и `images` в вызове
-  `fragment` (см. раздел о персонажах в конце этого задания).
+  на них в описании сцен и ссылайся на их изображения в полях `edit`
+  и `images` (см. раздел о персонажах в конце этого задания).
 
 ## Поля вызова `fragment`
 
@@ -185,13 +188,27 @@ VISUALIZE_TASK = """# ОПИСАНИЕ СИГМЕНТА
   движение камеры (или её отсутствие), изменения освещения и атмосферы.
   Начальная композиция уже задана промптом изображения — фиксируй её
   и описывай именно развитие картинки во времени.
+- `edit` (text): английский промпт для Qwen Image edit —
+  АЛЬТЕРНАТИВНЫЙ генератор стартового кадра. Заполняется ВСЕГДА.
+  По сути это повтор промпта `iprompt`: та же сцена, окружение, свет,
+  композиция, но образ каждого персонажа НЕ описывается текстом —
+  внешность берётся из заготовленного изображения. Каждый персонаж
+  в `edit` задаётся фразой вида «pose and emotion variation of
+  <image_N>» плюс его место в кадре, поза и эмоция. НЕ дублируй во
+  внешности персонажа (волосы, одежду, приметы) — в промпте `edit`
+  их быть не должно. Ссылок на изображения персонажей не добавляй,
+  если соответствующего персонажа в кадре нет. Если персонажей в
+  кадре нет, `edit` повторяет `iprompt` без ссылок.
+- `images` (array): список объектов {image, person, look} — какой образ
+  какого персонажа в каком ракурсе используется в промпте `edit`.
+  Заполняется ВСЕГДА; пустой массив, если персонажей в кадре нет
+  (или в папке нет описаний персонажей).
 
 Промпты самодостаточны: каждый сегмент генерируется отдельно, но
 визуальная непрерывность между ними сохраняется.
 
-Не выводи рассуждения и пояснения — только вызов `fragment`: обязательные
-поля заполняются всегда; поля `edit` и `images` заполняются, если для
-сегмента задана задача с персонажами.
+Не выводи рассуждения и пояснения — только вызов `fragment`: заполнены
+должны быть ВСЕ поля, включая `edit` и `images`.
 
 Время округляй до 3 знаков."""
 
@@ -199,7 +216,7 @@ VISUALIZE_TASK = """# ОПИСАНИЕ СИГМЕНТА
 # в папке проекта есть описания персонажей *-character-N.md.
 VISUALIZE_CHARACTERS_TASK = """
 
-## Персонажи и замены на заготовленные образы
+## Персонажи и ссылки на изображения
 
 В системном промпте приведены описания персонажей клипа — файлы
 {basename}-character-N.md (номер N в заголовке файла — это номер
@@ -214,53 +231,39 @@ VISUALIZE_CHARACTERS_TASK = """
 Если в сегменте действуют эти персонажи, ты ОБЯЗАН описать их в
 `inote`/`iprompt` СТРОГО по приведённым описаниям: возраст, лицо,
 цвет глаз, волосы, одежду, приметы — без самодеятельности и без
-изменений цвета и стиля. Не описывай персонажей иначе, чем в их
-файлах.
+изменений цвета и стиля.
 
-Дополнительно заполни два поля вызова `fragment`:
+Поле `edit` в этом случае заполняется так: повтори `iprompt`, но
+НЕ описывай внешность персонажей (волосы, одежду, приметы) — она
+уже есть в заготовленных изображениях. Вместо описания каждый
+персонаж задаётся в `edit` фразой вида «pose and emotion variation
+of <image_N>», после которой уточняются только место в кадре, поза
+и эмоция. Пример формулировки: «two teenagers walk away from
+camera down the empty street: pose and emotion variation of
+<image_2> — mid-stride, cigarette in lips, head slightly turned;
+pose and emotion variation of <image_3> — small steps, red
+balloon in hand, looking up at the sky». Нумерация изображений
+фиксирована: <image_1> — чёрная заглушка (её в промпте не описываем
+и на неё не ссылаемся), <image_2> — изображение ПЕРВОГО элемента
+массива `images`, <image_3> — второго и так далее. То есть номер
+<image_N> в `edit` равен N-1 в массиве `images`: первый элемент
+`images` — это <image_2>.
 
-- `edit` (text): английский промпт-редактирование для Qwen Image edit —
-  пожелания по смене нарисованных персонажей на заранее заготовленные
-  изображения. Нумерация изображений фиксирована: <image_1> — это
-  ИСХОДНЫЙ сгенерированный кадр сцены (то, что рисуется по `iprompt`),
-  <image_2> — образ ПЕРВОГО персонажа из массива `images`, <image_3> —
-  образа ВТОРОГО персонажа и так далее. То есть номер <image_N> в `edit`
-  равен N-1 в массиве `images`: первый элемент `images` — это <image_2>.
+Поле `images` — список объектов {image, person, look}:
 
-  САМОЕ ВАЖНОЕ ПРАВИЛО — ПОЗА И КОМПОЗИЦИЯ БЕРУТСЯ ТОЛЬКО ИЗ <image_1>.
-  Из изображений персонажей (<image_2>, <image_3>, …) копируется ИСКЛЮЧИТЕЛЬНО
-  облик: лицо, причёска, одежда, приметы. Поза, наклон и поворот головы,
-  положение тела, руки, ноги, направление взгляда, масштаб и расположение
-  в кадре — ВСЕ строго как в <image_1>, без исключений. Референсные
-  картинки — это нейтральные «визитки» персонажей (прямая спина, голова
-  прямо, взгляд в камеру): НИКОГДА не переноси из них позу, наклон головы
-  или ракурс в сцену. В промпте edit явно и жёстко формулируй это, например:
-  "Copy ONLY the face, hair and outfit from <image_2>; keep the exact
-  pose of <image_1> unchanged — same head angle, same body position,
-  same limbs, same gaze direction, same scale in frame. Do NOT copy the
-  head tilt or neutral standing pose from the reference image."
+- `image` — номер изображения <image_N> в промпте `edit` (начиная
+  с 2);
+- `person` — номер персонажа из описаний ({basename}-character-N.md);
+- `look` — ракурс образа персонажа: one of "front", "side", "close",
+  "back".
 
-  Пример: "Replace the girl on the left in <image_1> with the teenage
-  girl from <image_2>, copying only her face, messy hot-pink lipstick,
-  dark blue oversized denim jacket, red plaid shirt, and black plaid
-  skirt; keep the walking pose of <image_1> exactly — same head angle,
-  same body position, same stride, do not copy the neutral standing pose
-  from the reference. Replace the young man on the right in <image_1>
-  with the man from <image_3>, same rule: face and outfit only, pose
-  strictly from <image_1>. Preserve the evening street lighting, warm
-  streetlamp glow, and background composition of <image_1>.". Если
-  в сегменте нет персонажей из списка — оставь поле пустой строкой.
-- `images` (array): список объектов {image, person, look}, где
-  `image` — номер изображения <image_N> из промпта edit, который
-  начинается с 2 (персонаж — всегда не первый кадр; <image_1> остаётся
-  за исходным кадром сцены), `person` — номер персонажа из описаний
-  ({basename}-character-N.md), `look` — ракурс образа: one of
-  "front", "side", "close", "back". Пример: {image: 2, person: 1,
-  look: "front"}. Если замен персонажей нет — пустой массив.
+Пример: {image: 2, person: 1, look: "front"}.
 
 Нумерация <image_N> в `edit` и значения `image` в `images` обязаны
 совпадать: элемент `images` с image: 2 — это образ, на который
 ссылается <image_2> в промпте edit, image: 3 — <image_3> и т.д.
+Если в сегменте нет персонажей из списка — `images` пустой массив,
+а `edit` повторяет `iprompt` без ссылок.
 """
 
 SEGMENT_RE = re.compile(
@@ -397,19 +400,20 @@ def write_fragment(
         f"## Prompt — Qwen Image 2.1 Turbo\n\n{data['iprompt'].strip()}\n"
     )
 
-    # Раздел редактирования — только если модель вернула edit/images.
+    # Разделы Edit/Images пишем всегда: edit — обязательное поле
+    # (альтернативный генератор стартового кадра), images может быть
+    # пустым, если персонажей в кадре нет.
     edit = str(data.get("edit", "")).strip()
     images = data.get("images") or []
-    if edit or images:
-        images_text = ", ".join(
-            f"{{image: {item['image']}, person: {item['person']}, "
-            f"look: {item['look']}}}"
-            for item in images
-        )
-        image_content += (
-            f"\n## Edit — Qwen Image Edit\n\n{edit}\n\n"
-            f"## Images\n\n{images_text}\n"
-        )
+    images_text = ", ".join(
+        f"{{image: {item['image']}, person: {item['person']}, "
+        f"look: {item['look']}}}"
+        for item in images
+    )
+    image_content += (
+        f"\n## Edit — Qwen Image Edit\n\n{edit}\n\n"
+        f"## Images\n\n{images_text}\n"
+    )
 
     video_content = (
         f"# Video fragment\n\n"
@@ -430,43 +434,38 @@ def write_fragment(
 
 def validate_fragment(data: dict) -> None:
     """Проверка полей описания сегмента; ошибки — ValueError для ретрая."""
-    for field in ("inote", "iprompt", "vnote", "vprompt"):
+    for field in ("inote", "iprompt", "vnote", "vprompt", "edit"):
         if not str(data.get(field, "")).strip():
             raise ValueError(f"Пустое поле '{field}'")
-    # edit/images — необязательные поля (есть только при персонажах),
-    # но если переданы — должны быть корректными.
+    # images — обязательное поле; пустой массив допустим (нет
+    # персонажей в кадре), но поле должно присутствовать и быть
+    # массивом.
     images = data.get("images")
-    if images is not None:
-        if not isinstance(images, list):
-            raise ValueError("Поле 'images' должно быть массивом.")
-        for i, item in enumerate(images):
-            if not isinstance(item, dict):
-                raise ValueError(f"images[{i}] не является объектом.")
-            for field in ("image", "person", "look"):
-                if field not in item:
-                    raise ValueError(f"images[{i}]: нет поля '{field}'.")
-            if not isinstance(item["image"], int) or item["image"] < 2:
-                raise ValueError(
-                    f"images[{i}]: 'image' должно быть целым >= 2 "
-                    "(<image_1> — исходный кадр сцены, персонажи — "
-                    "с <image_2>)."
-                )
-            if not isinstance(item["person"], int) or item["person"] < 1:
-                raise ValueError(
-                    f"images[{i}]: 'person' должно быть целым >= 1."
-                )
-            if item["look"] not in ("front", "side", "close", "back"):
-                raise ValueError(
-                    f"images[{i}]: 'look' должно быть one of "
-                    "front, side, close, back."
-                )
-    # Если задан edit — images не может быть пустым и наоборот.
-    edit = str(data.get("edit", "")).strip()
-    if bool(edit) != bool(images):
-        raise ValueError(
-            "Поля 'edit' и 'images' должны быть заданы вместе: "
-            "пустой edit — пустой images."
-        )
+    if images is None:
+        raise ValueError("Нет поля 'images' (пустой массив допустим).")
+    if not isinstance(images, list):
+        raise ValueError("Поле 'images' должно быть массивом.")
+    for i, item in enumerate(images):
+        if not isinstance(item, dict):
+            raise ValueError(f"images[{i}] не является объектом.")
+        for field in ("image", "person", "look"):
+            if field not in item:
+                raise ValueError(f"images[{i}]: нет поля '{field}'.")
+        if not isinstance(item["image"], int) or item["image"] < 2:
+            raise ValueError(
+                f"images[{i}]: 'image' должно быть целым >= 2 "
+                "(<image_1> — чёрная заглушка, персонажи — "
+                "с <image_2>)."
+            )
+        if not isinstance(item["person"], int) or item["person"] < 1:
+            raise ValueError(
+                f"images[{i}]: 'person' должно быть целым >= 1."
+            )
+        if item["look"] not in ("front", "side", "close", "back"):
+            raise ValueError(
+                f"images[{i}]: 'look' должно быть one of "
+                "front, side, close, back."
+            )
 
 
 def request_fragment(
@@ -641,7 +640,10 @@ def main():
             "поля edit/images активны"
         )
     else:
-        print("Персонажи: *-character-N.md не найдены — запрос без персонажей")
+        print(
+            "Персонажи: *-character-N.md не найдены — запрос без персонажей; "
+            "edit повторяет iprompt, images пустой"
+        )
     if overview_md:
         print("Обзор: найден {basename}-000-segment.md, добавляется к запросу")
     else:

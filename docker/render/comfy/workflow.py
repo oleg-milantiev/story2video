@@ -288,7 +288,11 @@ class QwenEditAdapter:
     """
 
     WORKFLOW = _QWEN_EDIT
-    PROMPT_SWITCH = "459:484"       # ComfySwitchNode.on_false
+    PROMPT_SWITCH = "459:484"       # ComfySwitchNode
+    PROMPT_SWITCH_FIELD = "switch"
+    # TextGenerate — узел улучшения промпта (prompt refine, thinking-режим)
+    PROMPT_ENHANCER = "459:500"
+    PROMPT_ENHANCER_PROMPT_FIELD = "prompt"
     IMG1_LOAD = "470"               # LoadImage — first
     IMG2_LOAD = "508"               # LoadImage — second
     MAX_IMAGES = 9
@@ -301,6 +305,7 @@ class QwenEditAdapter:
         seed: Optional[int] = None,
         output_path: Optional[str] = None,
         max_wait: float = 600.0,
+        refine: bool = False,
     ) -> WorkflowResult:
         images = list(images)
         if len(images) < 1:
@@ -326,8 +331,16 @@ class QwenEditAdapter:
         for key in [k for k in batch_inputs if k.startswith("images.image")]:
             del batch_inputs[key]
 
-        # Prompt
-        set_node_input(workflow, self.PROMPT_SWITCH, "on_false", prompt)
+        # Prompt: refine=False — промпт напрямую в TextEncodeQwenImage21;
+        # refine=True — switch=true, промпт уходит в TextGenerate (459:500),
+        # который улучшает его перед генерацией.
+        if refine:
+            set_node_input(workflow, self.PROMPT_SWITCH, self.PROMPT_SWITCH_FIELD, True)
+            set_node_input(workflow, self.PROMPT_ENHANCER,
+                           self.PROMPT_ENHANCER_PROMPT_FIELD, prompt,
+                           workflow_name=self.WORKFLOW)
+        else:
+            set_node_input(workflow, self.PROMPT_SWITCH, "on_false", prompt)
 
         # Seed (случайный, если не задан)
         set_node_input(workflow, "459:504", "noise_seed", resolve_seed(seed))

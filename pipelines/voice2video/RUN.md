@@ -14,7 +14,7 @@
 
 **Вход:** аудиофайл (mp3, mp4, wav и т.д.)
 **Выход:**
-- `{basename}-draft.mp4` — собранный черновик видео с наложенным входным аудио
+- `{basename}-final.mp4` — собранный финальный монтаж с наложенным входным аудио
 - `{basename}.fcpxml` — XML для импорта timeline в DaVinchi Resolve или Final Cut Pro
 
 
@@ -90,7 +90,7 @@ OPENAI_MODEL=qwen4
 | `all` (по умолчанию) | Генерация изображений → видео → черновик |
 | `image` | Только генерация изображений (PNG) |
 | `video` | Только генерация видео (MP4) |
-| `draft` | Генерация draft.mp4 и fcpxml файлов |
+| `final` | Генерация final.mp4 и fcpxml файлов |
 
 Если режим не указан — используется `all` (по умолчанию):
 
@@ -105,7 +105,7 @@ OPENAI_MODEL=qwen4
 ./03_render.sh borzov --mode video
 
 # Только черновик
-./03_render.sh borzov --mode draft
+./03_render.sh borzov --mode final
 ```
 
 ### Seed
@@ -134,6 +134,6 @@ OPENAI_MODEL=qwen4
 # 2. Разбиваем на сцены
 ./02_prompt.sh borzov
 
-# 3. Генерируем (по умолчанию: image + video + draft)
+# 3. Генерируем (по умолчанию: image + video + final)
 ./03_render.sh borzov
 ```

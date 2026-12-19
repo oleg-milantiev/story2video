@@ -22,6 +22,7 @@ services:
     volumes:
       - ./projects:/projects
       - ./docker/render/render.py:/app/render.py
+      - ./docker/render/renderlib:/app/renderlib
       - ./docker/render/comfy:/app/comfy
 
   voice:

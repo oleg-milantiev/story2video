@@ -15,7 +15,7 @@
 
 **Вход:** аудиофайл (mp3, mp4, wav и т.д.)
 **Выход:**
-- `{basename}-draft.mp4` — собранный черновик видео с наложенным входным аудио
+- `{basename}-final.mp4` — собранный финальный монтаж с наложенным входным аудио
 - `{basename}.fcpxml` — XML для импорта timeline в DaVinchi Resolve или Final Cut Pro
 
 
@@ -132,8 +132,8 @@ docker compose run --rm prompt python /app/characters.py /projects/borzov
 | `all` (по умолчанию) | Генерация изображений → видео → черновик |
 | `image` | Только генерация изображений (PNG) |
 | `video` | Только генерация видео (MP4) |
-| `draft` | Генерация draft.mp4 и fcpxml файлов |
-| `idraft` | Слайдшоу из готовых `{basename}-NNN.png` поверх MP3 |
+| `final` | Генерация final.mp4 и fcpxml файлов |
+| `slideshow` | Слайдшоу из готовых `{basename}-NNN.png` поверх MP3 |
 | `character` | Изображения персонажей из `{basename}-character-N.md`: начальный кадр `{basename}-character-N.png` (Qwen Image t2i), close look `-close.png` и виды `-side.png` / `-back.png` (Qwen Image edit поверх начального кадра) |
 
 Если режим не указан — используется `all` (по умолчанию):
@@ -149,7 +149,7 @@ docker compose run --rm prompt python /app/characters.py /projects/borzov
 ./03_render.sh borzov --mode video
 
 # Только черновик
-./03_render.sh borzov --mode draft
+./03_render.sh borzov --mode final
 
 # Изображения персонажей (начальный кадр + close look + виды)
 ./03_render.sh borzov --mode character
@@ -181,6 +181,6 @@ docker compose run --rm prompt python /app/characters.py /projects/borzov
 # 2. Разбиваем на сцены
 ./02_prompt.sh borzov
 
-# 3. Генерируем (по умолчанию: image + video + draft)
+# 3. Генерируем (по умолчанию: image + video + final)
 ./03_render.sh borzov
 ```
