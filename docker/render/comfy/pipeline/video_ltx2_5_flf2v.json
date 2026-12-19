@@ -649,7 +649,7 @@
   },
   "251:215": {
     "inputs": {
-      "value": 1280
+      "value": 1376
     },
     "class_type": "PrimitiveInt",
     "_meta": {
@@ -660,7 +660,7 @@
   },
   "251:216": {
     "inputs": {
-      "value": 720
+      "value": 768
     },
     "class_type": "PrimitiveInt",
     "_meta": {

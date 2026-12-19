@@ -32,7 +32,7 @@
   "403": {
     "inputs": {
       "aspect_ratio": "9:16 (Portrait Widescreen)",
-      "megapixels": 0.6,
+      "megapixels": 1,
       "multiple": 32
     },
     "class_type": "ResolutionSelector",
