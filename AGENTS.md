@@ -32,7 +32,7 @@
 | `docker/prompt/app/llm.py` | Общая библиотека: клиент OpenAI, разбор voice.md, схема/валидация/ретраи инструмента `plan` (включая проверку разнообразия длительностей и детерминированный fallback), описание пересечения сегмента с голосом |
 | `docker/voice/voice.py` | faster-whisper: транскрипция вокальной дорожки в `{name}-voice.md` |
 | `docker/prompt/app/characters.py` | Генератор персонажей: из `{basename}-000-segment.md` (и voice.md, если есть) находит персонажей, чья линия проходит через всё повествование (не более 9), затем для каждого отдельным запросом (инструменты `character` / `image_prompt` в `llm.py`) получает визуальное описание на русском (лицо, причёска, одежда — для человека; порода, окрас — для животного; марка, цвет — для транспорта) и добавляет в файл раздел «Image Prompt» — промпт на английском для Qwen Image. Создаёт `{basename}-character-{N}.md` — описания для консистентности ролика |
-| `docker/render/render.py` | Читает MD-фрагменты, генерирует PNG (Qwen Image 2.1 Turbo) и MP4 (LTX-2.5 или Pika H3) через ComfyUI, собирает draft.mp4 и FCPXML. Режим — опция `--mode`: `all` (по умолчанию), `image`, `video`, `draft` (только монтаж), `idraft` (слайдшоу из готовых `{basename}-NNN.png` по таймингам сегментов поверх оригинального MP3, даёт `{basename}-idraft.mp4` + `{basename}-idraft.srt` с титрами — имя png-файла без расширения на время каждого сегмента, вшитые дорожкой `mov_text`; генерацию видео не выполняет), `character` (из всех `{basename}-character-N.md`: начальный кадр `{basename}-character-N.png` через Qwen Image text-to-image по разделу «Image Prompt», затем через Qwen Image edit поверх начального кадра — close look `{basename}-character-N-close.png` (лицо у человека, характерная крупная деталь у остальных типов) и виды сбоку/сзади `-side.png` / `-back.png`; готовые файлы пропускаются). Необязательный `--engine {ltx,pika}` — движок генерации видео (по умолчанию ltx; pika — кадр первым изображением + сегментный wav аудио-референсом, если найден; имеет значение только в `video`/`all`). Необязательный `--seed` (int) — фиксирует seed генератора картинок/видео в режимах `image` и `video` (и в `all`) |
+| `docker/render/render.py` | Оркестратор рендеринга: CLI и диспетчер режимов (~170 строк). Читает MD-фрагменты, генерирует PNG (Qwen Image 2.1 Turbo) и MP4 (LTX-2.5 или Pika H3) через ComfyUI, собирает final.mp4 и FCPXML. Логика режимов — в пакете `docker/render/renderlib/`: `fragments.py` (разбор MD: промпты, тайминги, поиск файлов), `media.py` (ffprobe-пробники), `fcpxml.py` (генерация FCPXML), `final.py` (финальный монтаж), `slideshow.py` (слайдшоу из png), `character.py`, `image.py`, `edit.py`, `video.py` (генерация через comfy-адаптеры). Режим — опция `--mode`: `all` (по умолчанию), `image`, `video`, `final` (только монтаж), `slideshow` (слайдшоу из готовых `{basename}-NNN.png` по таймингам сегментов поверх оригинального MP3, даёт `{basename}-slideshow.mp4` + `{basename}-slideshow.srt` с титрами — имя png-файла без расширения на время каждого сегмента, вшитые дорожкой `mov_text`; генерацию видео не выполняет), `character` (из всех `{basename}-character-N.md`: начальный кадр `{basename}-character-N.png` через Qwen Image text-to-image по разделу «Image Prompt», затем через Qwen Image edit поверх начального кадра — close look `{basename}-character-N-close.png` (лицо у человека, характерная крупная деталь у остальных типов) и виды сбоку/сзади `-side.png` / `-back.png`; готовые файлы пропускаются). Необязательный `--engine {ltx,pika}` — движок генерации видео (по умолчанию ltx; pika — кадр первым изображением + сегментный wav аудио-референсом, если найден; имеет значение только в `video`/`all`). Необязательный `--seed` (int) — фиксирует seed генератора картинок/видео в режимах `image` и `video` (и в `all`) |
 | `docker/music/` | Образ AllInOne music analyzer (внешний, `olegmilantiev/allinone-music-cpu`) |
 | `docker/music/app/segmentation.py` | Сегментация входного mp3 по границам из `{name}-NNN-segment.md`: для каждого сегмента запускает ffmpeg и создаёт `{name}-NNN.wav` нужной длины (для pika_h3 как reference audio). Единственный параметр — имя папки в `projects`. Этап 1.5 в `02_prompt.sh`; в образ копируется (`COPY ./app/ /app/app/`), для отладки смонтирован volume в `docker-compose.yml` |
 | `docker/tui/app/app.py` | TUI-приложение на Textual (заглушка, интерфейс в разработке); хоткей выхода — `Ctrl+Q` (привязан в `BINDINGS`, отображается в `Footer`) |
@@ -63,7 +63,7 @@ projects/{name}/
 ├── {name}-NNN.wav              # аудиофрагмент сегмента (segmentation.py;
 │                             # music2video, для pika_h3 reference audio)
 ├── {name}-NNN.png / .mp4      # результат рендера
-├── {name}-draft.mp4           # черновой монтаж
+├── {name}-final.mp4           # финальный монтаж
 └── {name}.fcpxml              # timeline для Resolve/FCP
 ```
 
@@ -97,7 +97,7 @@ projects/{name}/
    `# Стилизация ролика` (файл из `--style` в `visualize.py`;
    если `--style` не задан или файл пуст — раздела нет).
 3. **MD-фрагменты** — заголовки `## Prompt — Qwen Image 2.1 Turbo` /
-   `## Prompt — LTX-2.5` жёстко парсятся регуляркой в `render.py`.
+   `## Prompt — LTX-2.5` жёстко парсятся регуляркой в `renderlib/fragments.py`.
    Тайминг — единственный, в скобках `[HH:MM:SS.mmm - HH:MM:SS.mmm | …]`,
    живёт в секции `## Time` (первое скобочное совпадение в файле
    `-prompt-video.md` и читает render.py; в `## Description` тайминга
@@ -230,7 +230,7 @@ asyncio.run(main())
   не позиционным аргументом.
 - LTX недогенерирует видео чуть короче запрошенной длительности,
   поэтому видео генерируется с запасом (`DURATION_MARGIN`), а излишек
-  подрезается на этапе `_draft` по таймингам таймлайна.
+  подрезается на этапе `final` (renderlib/final.py) по таймингам таймлайна.
 - `pipelines/music2video/01_voice.sh` перекладывает результат
   транскрипции в корень проекта — пути захардкожены относительно `$1`.
 - Образ music analyzer тянет большой torch; при изменениях в
