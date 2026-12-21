@@ -402,46 +402,16 @@ def request_plan(
     )
 
 
-# Латиница, допустимая в русских текстах (единичные заимствования,
-# которые модель вставляет осознанно); всё остальное — ошибка.
-LATIN_ALLOWED = frozenset()
-
-
-def validate_language(text: str, field: str) -> None:
-    """Проверка, что текст написан только по-русски.
-
-    Модель иногда «залипает» и пишет гибриды вроде «miловатый» или
-    вставляет английские слова в русский текст («с slightly вытянутым»).
-    Ошибка ValueError — для ретрая запроса.
-    """
-    m = re.search(
-        r"[а-яА-ЯёЁ][A-Za-z]+|[A-Za-z]{2,}[а-яА-ЯёЁ]", text
-    )
-    if m:
-        raise ValueError(
-            f"Поле '{field}' содержит смешанное кириллицей/латиницей "
-            f"слово «{m.group()}» — пиши только на одном языке."
-        )
-    latin_words = [
-        w for w in re.findall(r"[A-Za-z]{3,}", text)
-        if w.lower() not in LATIN_ALLOWED
-    ]
-    if latin_words:
-        raise ValueError(
-            f"Поле '{field}' содержит английские слова "
-            f"«{'», «'.join(latin_words)}» — пиши строго на русском."
-        )
-
-
 def validate_character(args: dict) -> dict:
     """Валидация аргументов инструмента character; ошибки — ValueError."""
     fields = ("name", "type", "role", "description")
+    result = {}
     for field in fields:
         value = str(args.get(field, "")).strip()
         if not value:
             raise ValueError(f"Пустое поле '{field}'")
-        validate_language(value, field)
-    return {field: str(args[field]).strip() for field in fields}
+        result[field] = value
+    return result
 
 
 def request_character(
