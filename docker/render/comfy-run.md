@@ -96,7 +96,7 @@ Update <image_1>, replace the star with the star from <image_2>
     --prompt "A bird flies across the sky" \
     --output output/t2v.mp4 \
     --duration 5.0 \
-    --fps 25 \
+    --fps 24 \
     --seed 42
 ```
 
@@ -109,7 +109,7 @@ Update <image_1>, replace the star with the star from <image_2>
     --prompt "The title flies into frame with a sharp motion" \
     --output output/i2v.mp4 \
     --duration 5.0 \
-    --fps 25
+    --fps 24
 ```
 
 ## video-flf2v — LTX-2.5 Fixed-Frame-to-Video

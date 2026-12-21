@@ -16,7 +16,7 @@ from .fragments import read_timing
 from .media import probe_image_size
 
 # Частота кадров для slideshow (слайдшоу из статичных изображений).
-SLIDESHOW_FPS = 25
+SLIDESHOW_FPS = 24
 
 
 def _srt_timestamp(seconds: float) -> str:

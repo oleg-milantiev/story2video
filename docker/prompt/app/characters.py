@@ -34,7 +34,6 @@ from llm import (
     make_client,
     request_character,
     request_tool,
-    validate_language,
 )
 
 # Максимальное число персонажей в клипе (жёсткое ограничение задачи).
@@ -279,7 +278,6 @@ def validate_character_list(args: dict) -> list[dict]:
             value = str(item.get(field, "")).strip()
             if not value:
                 raise ValueError(f"Пустое поле '{field}' в списке персонажей.")
-            validate_language(value, field)
             fields[field] = value
         result.append(fields)
     if len(result) > MAX_CHARACTERS:

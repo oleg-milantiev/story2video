@@ -17,10 +17,11 @@ from .media import as_fraction, probe, probe_audio
 def build_final(folder: Path, basename: str):
     """Создаёт {basename}-final.mp4 и {basename}.fcpxml из фрагментов."""
 
-    # --- Находим все MP4 фрагменты (исключая silent, slideshow и video) ---
+    # --- Находим все MP4 фрагменты (исключая silent, final, slideshow и video) ---
     mp4_files = sorted(
         p for p in folder.glob(f"{basename}-*.mp4")
         if not p.name.endswith("-silent.mp4")
+        and not p.name.endswith("-final.mp4")
         and not p.name.endswith("-slideshow.mp4")
         and not p.name.endswith("-slideshow-subtitled.mp4")
         and "-video.mp4" not in p.name
@@ -154,7 +155,7 @@ def build_final(folder: Path, basename: str):
             padded = folder / f"{basename}-{i+1:03d}-padded.mp4"
             cmd = [
                 "ffmpeg", "-hide_banner", "-loglevel", "warning", "-y",
-                "-f", "lavfi", "-i", f"color=c=black:s={width}x{height}:r=25:d={pad_dur}",
+                "-f", "lavfi", "-i", f"color=c=black:s={width}x{height}:r={fps}:d={pad_dur}",
                 "-i", str(seg_path),
                 "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0[v]",
                 "-map", "[v]", "-c:v", "libx264", "-preset", "medium", "-crf", "18",

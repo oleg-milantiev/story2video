@@ -33,7 +33,7 @@ def main() -> int:
     parser.add_argument("--prompt", required=True, help="Video description")
     parser.add_argument("--output", default=None, help="Output video path")
     parser.add_argument("--duration", type=float, default=5.0, help="Duration in seconds")
-    parser.add_argument("--fps", type=int, default=25, help="Frame rate")
+    parser.add_argument("--fps", type=int, default=24, help="Frame rate")
     parser.add_argument("--portrait", action="store_true", help="Vertical orientation (9:16)")
     parser.add_argument("--seed", type=int, default=None, help="Random seed")
     parser.add_argument("--comfy-url", default=None, help="ComfyUI URL")

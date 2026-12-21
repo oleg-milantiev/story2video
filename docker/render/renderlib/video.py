@@ -72,7 +72,7 @@ def run_video(folder, basename: str, fragments: dict,
         # --- Вычисляем точки разрыва и длительности ---
         num_segments = len(numbers)
         padding_frames = 2
-        fps = 25
+        fps = 24
         padding_dur = padding_frames / fps
 
         end_points = []

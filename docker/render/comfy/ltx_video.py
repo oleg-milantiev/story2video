@@ -72,7 +72,7 @@ class LTXT2VAdapter:
         prompt: str,
         client: ComfyClient,
         duration: float = 5.0,
-        fps: int = 25,
+        fps: int = 24,
         portrait: bool = False,
         seed: Optional[int] = None,
         output_path: Optional[str] = None,
@@ -145,7 +145,7 @@ class LTXI2VAdapter:
         prompt: str,
         client: ComfyClient,
         duration: float = 5.0,
-        fps: int = 25,
+        fps: int = 24,
         portrait: bool = False,
         seed: Optional[int] = None,
         output_path: Optional[str] = None,
@@ -220,7 +220,7 @@ class LTXFLF2VAdapter:
             ],
             client=client,
             duration=2.0,
-            fps=25,
+            fps=24,
         )
     """
 
