@@ -8,17 +8,27 @@
 аудио: анализ музыкальной структуры, транскрипция вокала, планирование
 визуальных сцен через LLM и рендер изображений/видео через ComfyUI.
 
-Каждый шаг конвейера — отдельный Docker-контейнер
-(`docker compose run --rm <service> ...`), данные/projects монтируются
-в контейнеры как `/projects`.
+Конвейер работает в едином контейнере `app` (образ `olegmilantiev/s2v-app`):
+точка входа контейнера — core (HTTP-ядро, порт 7979), а prompt/render/tui
+запускаются внутри контейнера локально (`docker exec -it app python
+/app/...`). Тяжёлые шаги — music (анализ mp3) и voice (транскрипция) —
+остаются отдельными контейнерами (`docker compose run --rm music|voice ...`);
+для их запуска из TUI/core в контейнере app смонтирован docker.sock.
+Данные/projects монтируются в контейнеры как `/projects`.
 
 ## Пайплайны
 
 Два готовых пайплайна в `pipelines/` (скрипты + подробный `RUN.md`):
 
-- **music2video**: `00_music` → `01_voice` → `02_prompt` → `03_render`
-  (анализ mp3 + демикс → транскрипция вокала → промпты сцен → рендер);
-- **voice2video**: `01_voice` → `02_prompt` → `03_render`.
+- **music2video**: `00_music` → `01_voice` → `02_plan` → `03_segwav` →
+  `04_characters` → `05_visualize` → `06_render`
+  (анализ mp3 + демикс → транскрипция вокала → план границ сегментов →
+  сегментация mp3 → персонажи → промпты сцен → рендер);
+- **voice2video**: `01_voice` → `02_plan` → `03_visualize` → `04_render`.
+
+Шаги промптов разделены на отдельные скрипты — их чаще всего нужно
+запускать по частям; каждый принимает имя проекта и пробует дополнительные
+аргументы (`--segment`, `--style` и т.д.).
 
 Запуск: `./pipelines/music2video/00_music.sh borzov` и т.д.
 
@@ -26,17 +36,17 @@
 
 | Путь | Роль |
 |------|------|
-| `docker/prompt/app/plan_music.py` | Из `music/struct/{name}.json` генерирует системный промпт, затем запрашивает у LLM план границ сегментов и создаёт `{name}-NNN-segment.md` (место сегмента в композиции и озвучке + музыкальные детали) и общий обзор `{name}-000-segment.md`. Этап 1 пайплайна music2video (в `02_prompt.sh` сейчас закомментирован). |
-| `docker/prompt/app/plan_voice.py` | Из `{name}-voice.md` без музыкального анализа генерирует промпт, план границ, `{name}-NNN-segment.md` (место сегмента в озвучке) и общий обзор `{name}-000-segment.md`. Вызывается в шаге `02_prompt.sh` пайплайна voice2video |
-| `docker/prompt/app/visualize.py` | Итерируется по `*-segment.md` (общий обзор из `*-000-segment.md` + текущий + контекст предыдущего и следующего) и описывает каждый сегмент: MD-фрагменты сцен с промптами. Необязательный `--style` — файл стилизации, добавляемый в системный промпт разделом `# Стилизация ролика` |
-| `docker/prompt/app/llm.py` | Общая библиотека: клиент OpenAI, разбор voice.md, схема/валидация/ретраи инструмента `plan` (включая проверку разнообразия длительностей и детерминированный fallback), описание пересечения сегмента с голосом |
+| `app/prompt/plan_music.py` | Из `music/struct/{name}.json` генерирует системный промпт, затем запрашивает у LLM план границ сегментов и создаёт `{name}-NNN-segment.md` (место сегмента в композиции и озвучке + музыкальные детали) и общий обзор `{name}-000-segment.md`. Этап `02_plan.sh` пайплайна music2video. |
+| `app/prompt/plan_voice.py` | Из `{name}-voice.md` без музыкального анализа генерирует промпт, план границ, `{name}-NNN-segment.md` (место сегмента в озвучке) и общий обзор `{name}-000-segment.md`. Вызывается в шаге `02_plan.sh` пайплайна voice2video |
+| `app/prompt/visualize.py` | Итерируется по `*-segment.md` (общий обзор из `*-000-segment.md` + текущий + контекст предыдущего и следующего) и описывает каждый сегмент: MD-фрагменты сцен с промптами. Необязательный `--style` — файл стилизации, добавляемый в системный промпт разделом `# Стилизация ролика` |
+| `app/prompt/llm.py` | Общая библиотека: клиент OpenAI, разбор voice.md, схема/валидация/ретраи инструмента `plan` (включая проверку разнообразия длительностей и детерминированный fallback), описание пересечения сегмента с голосом |
 | `docker/voice/voice.py` | faster-whisper: транскрипция вокальной дорожки в `{name}-voice.md` |
-| `docker/prompt/app/characters.py` | Генератор персонажей: из `{basename}-000-segment.md` (и voice.md, если есть) находит персонажей, чья линия проходит через всё повествование (не более 9), затем для каждого отдельным запросом (инструменты `character` / `image_prompt` в `llm.py`) получает визуальное описание на русском (лицо, причёска, одежда — для человека; порода, окрас — для животного; марка, цвет — для транспорта) и добавляет в файл раздел «Image Prompt» — промпт на английском для Qwen Image. Создаёт `{basename}-character-{N}.md` — описания для консистентности ролика |
-| `docker/render/render.py` | Оркестратор рендеринга: CLI и диспетчер режимов (~170 строк). Читает MD-фрагменты, генерирует PNG (Qwen Image 2.1 Turbo) и MP4 (LTX-2.5 или Pika H3) через ComfyUI, собирает final.mp4 и FCPXML. Логика режимов — в пакете `docker/render/renderlib/`: `fragments.py` (разбор MD: промпты, тайминги, поиск файлов), `media.py` (ffprobe-пробники), `fcpxml.py` (генерация FCPXML), `final.py` (финальный монтаж), `slideshow.py` (слайдшоу из png), `character.py`, `image.py`, `edit.py`, `video.py` (генерация через comfy-адаптеры). Режим — опция `--mode`: `all` (по умолчанию), `image`, `video`, `final` (только монтаж), `slideshow` (слайдшоу из готовых `{basename}-NNN.png` по таймингам сегментов поверх оригинального MP3, даёт `{basename}-slideshow.mp4` + `{basename}-slideshow.srt` с титрами — имя png-файла без расширения на время каждого сегмента, вшитые дорожкой `mov_text`; генерацию видео не выполняет), `character` (из всех `{basename}-character-N.md`: начальный кадр `{basename}-character-N.png` через Qwen Image text-to-image по разделу «Image Prompt», затем через Qwen Image edit поверх начального кадра — close look `{basename}-character-N-close.png` (лицо у человека, характерная крупная деталь у остальных типов) и виды сбоку/сзади `-side.png` / `-back.png`; готовые файлы пропускаются). Необязательный `--engine {ltx,pika}` — движок генерации видео (по умолчанию ltx; pika — кадр первым изображением + сегментный wav аудио-референсом, если найден; имеет значение только в `video`/`all`). Необязательный `--seed` (int) — фиксирует seed генератора картинок/видео в режимах `image` и `video` (и в `all`) |
+| `app/prompt/characters.py` | Генератор персонажей: из `{basename}-000-segment.md` (и voice.md, если есть) находит персонажей, чья линия проходит через всё повествование (не более 9), затем для каждого отдельным запросом (инструменты `character` / `image_prompt` в `llm.py`) получает визуальное описание на русском (лицо, причёска, одежда — для человека; порода, окрас — для животного; марка, цвет — для транспорта) и добавляет в файл раздел «Image Prompt» — промпт на английском для Qwen Image. Создаёт `{basename}-character-{N}.md` — описания для консистентности ролика |
+| `app/render/render.py` | Оркестратор рендеринга: CLI и диспетчер режимов (~170 строк). Читает MD-фрагменты, генерирует PNG (Qwen Image 2.1 Turbo) и MP4 (LTX-2.5 или Pika H3) через ComfyUI, собирает final.mp4 и FCPXML. Логика режимов — в пакете `app/render/renderlib/`: `fragments.py` (разбор MD: промпты, тайминги, поиск файлов), `media.py` (ffprobe-пробники), `fcpxml.py` (генерация FCPXML), `final.py` (финальный монтаж), `slideshow.py` (слайдшоу из png), `character.py`, `image.py`, `edit.py`, `video.py` (генерация через comfy-адаптеры). Режим — опция `--mode`: `all` (по умолчанию), `image`, `video`, `final` (только монтаж), `slideshow` (слайдшоу из готовых `{basename}-NNN.png` по таймингам сегментов поверх оригинального MP3, даёт `{basename}-slideshow.mp4` + `{basename}-slideshow.srt` с титрами — имя png-файла без расширения на время каждого сегмента, вшитые дорожкой `mov_text`; генерацию видео не выполняет), `character` (из всех `{basename}-character-N.md`: начальный кадр `{basename}-character-N.png` через Qwen Image text-to-image по разделу «Image Prompt», затем через Qwen Image edit поверх начального кадра — close look `{basename}-character-N-close.png` (лицо у человека, характерная крупная деталь у остальных типов) и виды сбоку/сзади `-side.png` / `-back.png`; готовые файлы пропускаются). Необязательный `--engine {ltx,pika}` — движок генерации видео (по умолчанию ltx; pika — кадр первым изображением + сегментный wav аудио-референсом, если найден; имеет значение только в `video`/`all`). Необязательный `--seed` (int) — фиксирует seed генератора картинок/видео в режимах `image` и `video` (и в `all`) |
 | `docker/music/` | Образ AllInOne music analyzer (внешний, `olegmilantiev/allinone-music-cpu`) |
-| `docker/music/app/segmentation.py` | Сегментация входного mp3 по границам из `{name}-NNN-segment.md`: для каждого сегмента запускает ffmpeg и создаёт `{name}-NNN.wav` нужной длины (для pika_h3 как reference audio). Единственный параметр — имя папки в `projects`. Этап 1.5 в `02_prompt.sh`; в образ копируется (`COPY ./app/ /app/app/`), для отладки смонтирован volume в `docker-compose.yml` |
-| `docker/tui/app/app.py` | TUI-приложение на Textual (заглушка, интерфейс в разработке); хоткей выхода — `Ctrl+Q` (привязан в `BINDINGS`, отображается в `Footer`) |
-| `docker-compose.yml` | Сервисы `music`, `voice`, `prompt`, `render`, `tui` (образы `olegmilantiev/s2v-*` с Docker Hub, локальные сборки — закомментированы); `.env` обязателен (см. `.env.dist`) |
+| `docker/music/app/segmentation.py` | Сегментация входного mp3 по границам из `{name}-NNN-segment.md`: для каждого сегмента запускает ffmpeg и создаёт `{name}-NNN.wav` нужной длины (для pika_h3 как reference audio). Единственный параметр — имя папки в `projects`. Шаг `03_segwav.sh`; в образ копируется (`COPY ./app/ /app/app/`), для отладки смонтирован volume в `docker-compose.yml` |
+| `app/tui/app.py` | TUI-приложение на Textual (заглушка, интерфейс в разработке); хоткей выхода — `Ctrl+Q` (привязан в `BINDINGS`, отображается в `Footer`) |
+| `docker-compose.yml` | Сервисы `app`, `music`, `voice`. `app` — образ `olegmilantiev/s2v-app` (корень `app/`): core как точка входа контейнера, prompt/render/tui локально через `docker exec -it app python /app/...`; docker.sock и docker CLI/compose в контейнере — для запуска music/voice. `music`/`voice` — отдельные образы с Docker Hub; `.env` обязателен (см. `.env.dist`) |
 | `pipelines/*/RUN.md` | Подробные инструкции по запуску пайплайнов |
 | `run.sh` | Запуск TUI в корне проекта: `./run.sh` (нужен интерактивный терминал) |
 
@@ -69,8 +79,8 @@ projects/{name}/
 
 ## Контракты форматов (важно не ломать)
 
-1. **Два tool-вызова, два этапа** (схема `plan` — в `docker/prompt/app/llm.py`,
-   схема `fragment` — в `docker/prompt/app/visualize.py`):
+1. **Два tool-вызова, два этапа** (схема `plan` — в `app/prompt/llm.py`,
+   схема `fragment` — в `app/prompt/visualize.py`):
    - `plan` — этап 1: план границ `{segments: [{start, end}]}`, без
      описаний; выполняет `request_plan()` в `llm.py` (вызывается из
      `plan_music.py` / `plan_voice.py`); результат — файлы
@@ -119,7 +129,7 @@ projects/{name}/
 - Все временные значения в секундах, округление до 3 знаков.
 - Скрипты пайплайнов — POSIX `sh`, без bash-измов.
 
-## TUI-приложение (docker/tui)
+## TUI-приложение (app/)
 
 Запуск (нужен интерактивный терминал, TTY):
 
@@ -127,8 +137,8 @@ projects/{name}/
 ./run.sh
 ```
 
-Сборка образа: `./docker/tui/build.sh [--push]`.
-Код смонтирован в контейнер как volume (`./docker/tui/app:/app`),
+Сборка образа: `./app/build.sh [--push]`.
+Код смонтирован в контейнер как volume (`./app:/app`),
 поэтому правки `app.py` подхватываются без пересборки образа —
 достаточно перезапустить `./run.sh`.
 
@@ -151,10 +161,11 @@ projects/{name}/
 ### Скриншоты TUI из агента
 
 У приложения нет TTY в агентной сессии, поэтому скриншоты снимаются
-headless через встроенный тестовый драйвер Textual (`App.run_test()`):
+headless через встроенный тестовый драйвер Textual (`App.run_test()`).
+Контейнер `app` должен быть запущен (`docker compose up -d app`):
 
 ```sh
-docker compose run --rm tui python -c "
+docker exec app sh -c 'cd /app/tui && python -c "
 import asyncio, app
 
 async def main():
@@ -168,7 +179,7 @@ async def main():
         # await pilot.press('ctrl+q')
 
 asyncio.run(main())
-"
+"'
 ```
 
 - `run_test(size=(cols, rows))` — эмулирует терминал заданного размера;
@@ -185,15 +196,15 @@ asyncio.run(main())
 
 ## Проверка изменений
 
-- `docker/prompt/app/plan_music.py` и `plan_voice.py` можно запускать
+- `app/prompt/plan_music.py` и `plan_voice.py` можно запускать
   локально без Docker в режиме только промпта:
-  `python3 docker/prompt/app/plan_music.py projects/{name}/music/struct/{name}.json -o /tmp/prompt.md --prompt-only`
-  или `python3 docker/prompt/app/plan_voice.py projects/{name}/{name}-voice.md -o /tmp/prompt.md --prompt-only`
+  `python3 app/prompt/plan_music.py projects/{name}/music/struct/{name}.json -o /tmp/prompt.md --prompt-only`
+  или `python3 app/prompt/plan_voice.py projects/{name}/{name}-voice.md -o /tmp/prompt.md --prompt-only`
   (импорт openai ленивый, модуль не нужен). С сегментацией
-  (`--prompt-only` не задан) — только через `docker compose run`
-  (нужен доступ к LLM).
-- Остальные шаги — только через `docker compose run` (нужны образы,
-  GPU/ComfyUI, `.env`).
+  (`--prompt-only` не задан) — только в контейнере `app`
+  (`docker exec -it app python ...`, нужен доступ к LLM).
+- Остальные шаги — только в контейнере `app` или через `docker compose run`
+  для music/voice (нужны образы, GPU/ComfyUI, `.env`).
 - `docker/music/app/segmentation.py` не требует LLM и GPU — проверяется
   прогоном на существующем проекте: `docker compose run --rm music python
   /app/app/segmentation.py woman` (ожидается `{name}-NNN.wav` для каждого
@@ -202,7 +213,7 @@ asyncio.run(main())
   существующем проекте `projects/borzov/`.
 - Изменения TUI проверяются headless-прогоном через `run_test()`
   (см. раздел «TUI-приложение»): рендер строк экрана, эмуляция
-  клавиш, проверка биндингов — всё внутри `docker compose run --rm tui`.
+  клавиш, проверка биндингов — всё внутри контейнера `app` (`docker exec`).
 
 ## Известные нюансы
 
@@ -213,17 +224,16 @@ asyncio.run(main())
 - Дефолтный тайм-аут OpenAI SDK — 600 с на попытку (`max_retries=2`);
   при долгой генерации это может резать запрос. Явный `timeout` клиенту
   не передаётся.
-- В `pipelines/music2video/02_prompt.sh` выполняются оба этапа (промпт +
-  план границ и визуализация); между ними запускается сегментация
+- Шаг `03_segwav.sh` пайплайна music2video запускает сегментацию
   (`docker compose run --rm music python /app/app/segmentation.py $1`).
   Сегментация опирается только на `*-segment.md` и mp3, поэтому её можно
-  запускать отдельно и без свежего этапа 1.
+  запускать отдельно и без свежего этапа планирования.
 - LLM-эндпоинт задаётся `OPENAI_BASE_URL` в `.env` (сейчас
-  `litellm.okkam.group:8888`); для сервиса `prompt` в
+  `litellm.okkam.group:8888`); для сервиса `app` в
   `docker-compose.yml` прописан `extra_hosts`
   `litellm.okkam.group:192.168.2.70` — без него контейнер не резолвит
   хост.
-- В `03_render.sh` пайплайна music2video движок видео по умолчанию
+- В `06_render.sh` пайплайна music2video движок видео по умолчанию
   `--engine=pika` (форма с `=`, флаг идёт перед позиционным аргументом
   folder; пользовательский `--engine ltx` в аргументах перетирает его —
   argparse берёт последнее значение). Режим передаётся опцией `--mode`,

@@ -1,9 +1,9 @@
 """Обработчики действий конвейера для кнопок TUI.
 
 Реестр ACTION_HANDLERS: id кнопки -> ActionHandler (надпись + построение
-команды). Сюда добавляются реакции на остальные кнопки (music, voice,
-prompts, render, assemble) по мере реализации; у реализованных —
-build_command, у остальных обработчика нет.
+команды). TUI работает внутри контейнера app: команды prompt/render
+запускаются локально (python-скрипты из /app как подпроцессы), а music/voice
+— отдельные контейнеры (docker compose run через docker.sock).
 """
 
 from dataclasses import dataclass
@@ -33,16 +33,14 @@ def build_segment_command(state: dict) -> list[str] | None:
     if state["struct"]:
         # music2video: есть структура музыки — промпт с музыкальным анализом
         return [
-            "docker", "compose", "run", "--rm", "prompt",
-            "python", "/app/plan_music.py",
+            "python", "/app/prompt/plan_music.py",
             f"/projects/{name}/music/struct/{name}.json",
             "-o", f"/projects/{name}/{name}-prompt.md",
             "--voice", f"/projects/{name}/{name}-voice.md",
         ]
     # story2video: анализа музыки нет — только озвучка
     return [
-        "docker", "compose", "run", "--rm", "prompt",
-        "python", "/app/plan_voice.py",
+        "python", "/app/prompt/plan_voice.py",
         f"/projects/{name}/{name}-voice.md",
         "-o", f"/projects/{name}/{name}-prompt.md",
     ]
@@ -76,8 +74,7 @@ def build_prompts_command(state: dict) -> list[str] | None:
         return None
     name = state["name"]
     command = [
-        "docker", "compose", "run", "--rm", "prompt",
-        "python", "/app/visualize.py", f"/projects/{name}",
+        "python", "/app/prompt/visualize.py", f"/projects/{name}",
         "--prompt", f"/projects/{name}/{name}-prompt.md",
     ]
     style_path = PROJECTS_DIR / name / f"{name}-style.md"
@@ -117,12 +114,12 @@ def build_render_command(state: dict) -> list[str] | None:
         return None
     name = state["name"]
     return [
-        "docker", "compose", "run", "--rm", "render", f"/projects/{name}",
+        "python", "/app/render/render.py", f"/projects/{name}",
     ]
 
 
 def build_assemble_command(state: dict) -> list[str] | None:
-    """Команда сборки: render.py в режиме draft (только монтаж).
+    """Команда сборки: render.py в режиме final (только монтаж).
 
     Нужны полный рендер сегментов и аудио (звук таймлайна берётся из mp3).
     """
@@ -130,7 +127,7 @@ def build_assemble_command(state: dict) -> list[str] | None:
         return None
     name = state["name"]
     return [
-        "docker", "compose", "run", "--rm", "render", f"/projects/{name}", "--mode", "draft",
+        "python", "/app/render/render.py", f"/projects/{name}", "--mode", "final",
     ]
 
 

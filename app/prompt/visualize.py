@@ -12,10 +12,11 @@
 фрагмента, пропускаются (без перезаписи).
 
 Требует системный промпт, подготовленный
-docker/prompt/app/plan_music.py или docker/prompt/app/plan_voice.py
+app/prompt/plan_music.py или app/prompt/plan_voice.py
 (к нему приклеивается voice.md). Необязательный --style — файл
 стилизации: его содержимое добавляется в системный промпт разделом
-«# Стилизация ролика» (между voice.md и VISUALIZE_TASK).
+«# Стилизация ролика» (между voice.md и VISUALIZE_TASK). Необязательный
+--segment N — обрабатывается только сегмент с этим номером.
 """
 
 import argparse
@@ -565,6 +566,14 @@ def main():
         help="Файл озвучки voice.md (по умолчанию {folder}/{basename}-voice.md).",
     )
     parser.add_argument(
+        "--segment", type=int, default=None,
+        help=(
+            "Номер сегмента для описания (необязательно). Если задан, "
+            "обрабатывается только сегмент {basename}-NNN-segment.md с этим "
+            "номером (NNN — три цифры)."
+        ),
+    )
+    parser.add_argument(
         "--base-url", default=os.getenv("OPENAI_BASE_URL", "http://localhost:8080/v1")
     )
     parser.add_argument(
@@ -590,6 +599,21 @@ def main():
         style_md = style_path.read_text(encoding="utf-8").strip()
 
     basename, segments, overview_md = discover_segments(folder)
+
+    # --segment: оставляем в списке только выбранный сегмент (контекст
+    # соседних и обзор 000 при этом не меняются — запрос получает
+    # исходные сегменты). Список до фильтрации нужен для поиска соседей.
+    all_segments = segments
+    if args.segment is not None:
+        segments = [
+            (num, path) for num, path in segments
+            if num == args.segment
+        ]
+        if not segments:
+            raise RuntimeError(
+                f"Сегмент {args.segment:03d} не найден: нет файла "
+                f"{basename}-{args.segment:03d}-segment.md в {folder}"
+            )
 
     voice_path = args.voice or folder / f"{basename}-voice.md"
     voice_md = ""
@@ -649,9 +673,13 @@ def main():
     else:
         print("Обзор: 000-segment.md не найден — запрос без общего описания")
 
-    total = len(segments)
+    total = len(all_segments)
     skipped = 0
     for index, (number, segment_path) in enumerate(segments):
+        # Позиция сегмента в полном списке — для контекста соседей
+        # (при --segment filtered-список короче полного).
+        pos = next(i for i, (num, _) in enumerate(all_segments)
+                   if num == number)
         # Пропускаем сегменты, у которых уже есть оба MD-фрагмента.
         image_path = folder / f"{basename}-{number:03d}-prompt-image.md"
         video_path = folder / f"{basename}-{number:03d}-prompt-video.md"
@@ -666,12 +694,12 @@ def main():
         current_md = segment_path.read_text(encoding="utf-8")
         start, end = parse_time_header(current_md)
         prev_md = (
-            segments[index - 1][1].read_text(encoding="utf-8")
-            if index > 0 else ""
+            all_segments[pos - 1][1].read_text(encoding="utf-8")
+            if pos > 0 else ""
         )
         next_md = (
-            segments[index + 1][1].read_text(encoding="utf-8")
-            if index + 1 < total else ""
+            all_segments[pos + 1][1].read_text(encoding="utf-8")
+            if pos + 1 < total else ""
         )
 
         print(

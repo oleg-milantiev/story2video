@@ -1,0 +1,5 @@
+# Зависимости всех компонентов образа s2v-app (core/prompt/render/tui).
+# core — только stdlib; prompt — openai; render — requests; tui — textual.
+openai
+requests
+textual

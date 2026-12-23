@@ -1,8 +1,10 @@
-"""Реестр запущенных кнопками TUI процессов (docker compose run ...).
+"""Реестр запущенных кнопками TUI процессов.
 
 ProcessRegistry хранит ProcessInfo по каждому запуску, умеет запускать
 новые процессы, следить за их выводом и завершением, проверять,
-не идёт ли уже такое действие для проекта (лок кнопки).
+не идёт ли уже такое действие для проекта (лок кнопки). Команды могут
+быть локальными (python-скрипты из /app внутри контейнера app) и
+docker-командами (docker compose run music/voice через docker.sock).
 """
 
 import asyncio
@@ -79,7 +81,7 @@ class ProcessRegistry:
     async def start(
         self, project: str, action: str, label: str, command: list[str] | str
     ) -> ProcessInfo:
-        """Запустить команду как docker compose процесс и следить за ней.
+        """Запустить команду (локальную или docker compose) и следить за ней.
 
         command — список аргументов или строка (обёрнута в sh -c,
         поддерживает && и пайпы). Возвращает ProcessInfo; при ошибке

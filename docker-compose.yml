@@ -1,8 +1,41 @@
 services:
+  # app — единый контейнер story2video (образ olegmilantiev/s2v-app,
+  # исходники — каталог app/ в корне). Точка входа контейнера — core
+  # (HTTP-ядро, порт 7979 внутри docker-сети). Скрипты prompt/render/tui
+  # запускаются внутри контейнера локально:
+  #   docker exec -it app python /app/prompt/plan_voice.py ...
+  #   docker exec -it app python /app/render/render.py /projects/...
+  #   docker exec -it app python /app/tui/app.py
+  # docker-доступ нужен: docker.sock и docker CLI/compose в контейнере —
+  # для запуска отдельных контейнеров music/voice (docker compose run).
+  app:
+    image: olegmilantiev/s2v-app:latest
+    container_name: app
+    command: ["python", "/app/core/server.py"]
+    expose:
+      - "7979"
+    env_file:
+      - .env
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+      - "litellm.okkam.group:192.168.2.70"
+    volumes:
+      - ./projects:/projects
+      # Для отладки: код монтируется в контейнер
+      - ./app:/app
+      # docker.sock — запуск контейнеров music/voice из TUI и core
+      - /var/run/docker.sock:/var/run/docker.sock
+      # Корень репозитория по тому же абсолютному пути, что и на хосте:
+      # вложенный `docker compose run` из контейнера резолвит относительные
+      # пути (./projects, .env) корректно. S2V_ROOT выставляет run.sh.
+      - ${S2V_ROOT:-/tmp/s2v-no-root}:${S2V_ROOT:-/tmp/s2v-no-root}
+      # SQLite-хранилище очередей и истории job'ов (именованный volume,
+      # переживает пересборку образа и перезапуск контейнера)
+      - db:/var/lib/core
+    environment:
+      - S2V_ROOT=${S2V_ROOT:-}
+
   music:
-#    build:
-#      context: docker/music
-#      dockerfile: Dockerfile
     image: olegmilantiev/allinone-music-cpu:latest
     container_name: music
     volumes:
@@ -10,25 +43,7 @@ services:
       # Для отладки: скрипты проекта монтируются в контейнер
       - ./docker/music/app:/app/app
 
-  render:
-#    build:
-#      context: docker/render
-#      dockerfile: Dockerfile
-    image: olegmilantiev/s2v-render:latest
-    env_file:
-      - .env
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    volumes:
-      - ./projects:/projects
-      - ./docker/render/render.py:/app/render.py
-      - ./docker/render/renderlib:/app/renderlib
-      - ./docker/render/comfy:/app/comfy
-
   voice:
-#    build:
-#      context: docker/voice
-#      dockerfile: Dockerfile
     image: olegmilantiev/s2v-voice:latest
     env_file:
       - .env
@@ -36,39 +51,6 @@ services:
       - ./projects:/projects
       - ./docker/voice/voice.py:/app/voice.py
 
-  prompt:
-#    build:
-#      context: docker/prompt
-#      dockerfile: Dockerfile
-    image: olegmilantiev/s2v-prompt:latest
-    extra_hosts:
-      - "litellm.okkam.group:192.168.2.70"
-    env_file:
-      - .env
-    volumes:
-      - ./projects:/projects
-      - ./docker/prompt/app:/app
-
-  tui:
-#    build:
-#      context: docker/tui
-#      dockerfile: Dockerfile
-    image: olegmilantiev/s2v-tui:latest
-    tty: true
-    stdin_open: true
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-      - "litellm.okkam.group:192.168.2.70"
-    env_file:
-      - .env
-    volumes:
-      - ./projects:/projects
-      - ./docker/tui/app:/app
-      # docker.sock — управление запуском других контейнеров из TUI
-      - /var/run/docker.sock:/var/run/docker.sock
-      # Корень репозитория по тому же абсолютному пути, что и на хосте:
-      # вложенный `docker compose run` из TUI резолвит относительные пути
-      # (./projects, .env) корректно. S2V_ROOT выставляет run.sh.
-      - ${S2V_ROOT:-/tmp/s2v-no-root}:${S2V_ROOT:-/tmp/s2v-no-root}
-    environment:
-      - S2V_ROOT=${S2V_ROOT:-}
+volumes:
+  # SQLite core: очередь job'ов и история (см. CORE.md)
+  db:

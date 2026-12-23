@@ -7,14 +7,18 @@
 ```
 ├── docker-compose.yml        # Оркестрация шагов конвейера
 ├── .env.dist                 # Пример переменных окружения
-├── docker/                   # Docker-образы для каждого этапа
+├── app/                      # Единый образ s2v-app (core + prompt + render + tui)
+│   ├── core/                 # HTTP-ядро (точка входа контейнера app)
+│   ├── prompt/               # Разбиение на сцены (LLM): план границ + описания
+│   ├── render/               # MD-фрагменты → видео + FCPXML (ComfyUI)
+│   └── tui/                  # Терминальный интерфейс
+├── docker/                   # Отдельные образы и сборка
 │   ├── music/                # Анализ структуры mp3 + демикс (AllInOne)
 │   ├── voice/                # Транскрипция аудио → текст с таймкодами (CPU)
-│   ├── prompt/               # Разбиение на сцены (LLM): план границ + описания
-│   └── render/               # MD-фрагменты → видео + FCPXML (ComfyUI)
+│   └── gpunz/                # Образ для генерации на GPU-хосте
 ├── pipelines/                # Пошаговые сценарии запуска и инструкции
-│   ├── music2video/          # music → voice → prompt → render (+ RUN.md)
-│   └── voice2video/          # voice → prompt → render (+ RUN.md)
+│   ├── music2video/          # music → voice → plan → segwav → visualize → render (+ RUN.md)
+│   └── voice2video/          # voice → plan → visualize → render (+ RUN.md)
 ├── projects/                 # Папки с проектами (монтируются в контейнеры)
 │   └── {имя}/                # аудио, music/struct, music/demix, фрагменты, видео
 ├── README.md
@@ -29,10 +33,10 @@
 
 ## Полный пайплайн
 
-Конвейер состоит из трёх независимых Docker-контейнеров:
+Конвейер состоит из шагов в Docker-контейнерах (сервисы `voice`, `app`, `music`):
 
 ```
-voice → prompt → render
+voice → prompt (plan + visualize) → render
 ```
 
 ### Шаг 1: Подготовка аудио
@@ -46,7 +50,6 @@ ffmpeg -i dir/input.ogg dir/projects/borzov/borzov.mp3
 ### Шаг 2: Транскрипция
 
 ```bash
-docker compose build
 docker compose run --rm voice /projects/borzov/borzov.mp3
 ```
 
@@ -62,14 +65,14 @@ docker compose run --rm voice /projects/borzov/borzov.mp3
 
 ```bash
 # для пайплайна с музыкальным анализом (music2video):
-docker compose run --rm prompt python \
-  /app/plan_music.py /projects/borzov/music/struct/borzov.json \
+docker exec -it app python /app/prompt/plan_music.py \
+  /projects/borzov/music/struct/borzov.json \
   -o /projects/borzov/borzov-prompt.md \
   --voice /projects/borzov/borzov-voice.md
 
 # для пайплайна без музыки (voice2video):
-docker compose run --rm prompt python \
-  /app/plan_voice.py /projects/borzov/borzov-voice.md \
+docker exec -it app python /app/prompt/plan_voice.py \
+  /projects/borzov/borzov-voice.md \
   -o /projects/borzov/borzov-prompt.md
 ```
 
@@ -77,13 +80,14 @@ docker compose run --rm prompt python \
 предыдущего и следующего сегмента (промпты изображения и видео):
 
 ```bash
-docker compose run --rm prompt python /app/visualize.py \
+docker exec -it app python /app/prompt/visualize.py \
   /projects/borzov \
   --prompt /projects/borzov/borzov-prompt.md
 ```
 
-Или одним скриптом: `./pipelines/music2video/02_prompt.sh borzov`
-(аналогично `./pipelines/voice2video/02_prompt.sh borzov`).
+Или отдельными скриптами (промпт-шаги разделены — можно запускать по частям):
+`./pipelines/music2video/02_plan.sh borzov`, `./pipelines/music2video/05_visualize.sh borzov`
+(аналогично `./pipelines/voice2video/02_plan.sh borzov`, `./pipelines/voice2video/03_visualize.sh borzov`).
 
 **Результат** в `dir/projects/borzov/`:
 
@@ -111,17 +115,17 @@ LLM-модель настраивается через `.env`:
 ### Шаг 4: Рендеринг видео
 
 ```bash
-docker compose run --rm render /projects/borzov
+docker exec -it app python /app/render/render.py /projects/borzov
 ```
 
-Режимы работы:
+Режимы работы (`--mode`):
 
 | Режим | Описание |
 |-------|----------|
 | `all` | Генерация изображений → видео → склейка (по умолчанию) |
 | `image` | Только генерация изображений через Qwen Image 2.1 Turbo |
 | `video` | Только генерация видео через LTX-2.5 |
-| `draft` | Только склейка из существующих MP4-фрагментов |
+| `final` | Только склейка из существующих MP4-фрагментов |
 
 #### Что происходит на каждом этапе:
 
@@ -132,7 +136,7 @@ docker compose run --rm render /projects/borzov
 **Video:** Для каждого фрагмента:
 1. Image-to-video генерация через ComfyUI (LTX-2.5) → `{name}-NNN.mp4`
 
-**Draft:** Склеивание фрагментов:
+**Final:** Склеивание фрагментов:
 1. Извлечение видеодорожки из каждого MP4 с точным таймингом
 2. Добавление padding между сегментами (кадры запаса)
 3. Конкатенация видеосегментов
@@ -143,7 +147,7 @@ docker compose run --rm render /projects/borzov
 ```
 projects/borzov/borzov-001.png   # Первый кадр
 projects/borzov/borzov-001.mp4   # Анимированный фрагмент
-projects/borzov/borzov-draft.mp4 # Готовое видео с озвучкой
+projects/borzov/borzov-final.mp4 # Готовое видео с озвучкой
 projects/borzov/borzov.fcpxml    # Файл для Final Cut Pro
 ```
 
@@ -157,12 +161,12 @@ FCPXML содержит:
 ## Переиспользование
 
 - Если PNG уже существуют, `render.py --mode image` прерывается — нужно удалить или переименовать
-- Режим `draft` работает без ComfyUI — только склейка из готовых MP4
+- Режим `final` работает без ComfyUI — только склейка из готовых MP4
 - Можно запускать отдельные этапы, передав аргумент:
   ```bash
-  docker compose run --rm render /projects/borzov image
-  docker compose run --rm render /projects/borzov video
-  docker compose run --rm render /projects/borzov draft
+  docker exec -it app python /app/render/render.py /projects/borzov --mode image
+  docker exec -it app python /app/render/render.py /projects/borzov --mode video
+  docker exec -it app python /app/render/render.py /projects/borzov --mode final
   ```
 
 ## Примечания

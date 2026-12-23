@@ -9,12 +9,13 @@
 ./run.sh
 ```
 
-Требуется интерактивный терминал (TTY). Сервис `tui` в
-`docker-compose.yml` (образ `olegmilantiev/s2v-tui:latest`),
-код смонтирован как volume (`./docker/tui/app:/app`), поэтому правки
-`app.py` подхватываются без пересборки образа.
+Требуется интерактивный терминал (TTY). TUI работает внутри контейнера
+`app` (образ `olegmilantiev/s2v-app:latest`): `./run.sh` поднимает
+контейнер (`docker compose up -d app`) и запускает интерфейс через
+`docker exec -it app python /app/tui/app.py`. Код смонтирован как volume
+(`./app:/app`), поэтому правки подхватываются без пересборки образа.
 
-Сборка образа: `./docker/tui/build.sh [--push]`.
+Сборка образа: `./app/build.sh [--push]`.
 
 ## Интерфейс
 
@@ -40,7 +41,7 @@
 | Черновик | `{basename}-draft.mp4` | наличие черновика монтажа |
 | FCPXML | `{basename}.fcpxml` | наличие timeline для Resolve/FCP |
 
-Логика — в `docker/tui/app/app.py`: `build_rows()` (таблица),
+Логика — в `app/tui/app.py`: `build_rows()` (таблица),
 `voice_summary()` (сводка по транскрипции), `TuiApp` (виджеты и
 навигация).
 
@@ -50,7 +51,7 @@
 Textual (`App.run_test()`):
 
 ```sh
-docker compose run --rm tui python -c "
+docker exec app sh -c 'cd /app/tui && python -c "
 import asyncio, app
 
 async def main():
@@ -65,7 +66,7 @@ async def main():
         await pilot.press('ctrl+q')
 
 asyncio.run(main())
-"
+"'
 ```
 
 - `run_test(size=(cols, rows))` — размер эмулируемого терминала
@@ -75,4 +76,4 @@ asyncio.run(main())
   отдаёт строки кадра;
 - в конце лучше нажимать `ctrl+q`, а не закрывать контекст принудительно.
 
-Подробности — в `AGENTS.md`, раздел «TUI-приложение (docker/tui)».
+Подробности — в `AGENTS.md`, раздел «TUI-приложение (app)».

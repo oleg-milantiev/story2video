@@ -22,7 +22,21 @@ from renderlib.image import run_image
 from renderlib.video import VIDEO_ENGINES, run_video
 
 
-def run_all(folder, seed: int | None, engine: str):
+def filter_segment(fragments: dict, segment: int | None) -> dict:
+    """Оставляет в словаре фрагментов только указанный номер сегмента."""
+
+    if segment is None:
+        return fragments
+
+    if segment not in fragments:
+        raise RuntimeError(
+            f"Сегмент {segment:03d} не найден: нет MD-файла для этого номера"
+        )
+
+    return {segment: fragments[segment]}
+
+
+def run_all(folder, seed: int | None, engine: str, segment: int | None = None):
     """Полный цикл: персонажи (опционально) -> image -> video -> final."""
 
     # Персонажи — необязательный этап: если *-character-N.md нет,
@@ -36,10 +50,12 @@ def run_all(folder, seed: int | None, engine: str):
 
     # Image-фрагменты
     img_basename, img_fragments = discover_fragments(folder, "image")
+    img_fragments = filter_segment(img_fragments, segment)
     run_image(folder, img_basename, img_fragments, seed=seed)
 
     # Video-фрагменты
     vid_basename, vid_fragments = discover_fragments(folder, "video")
+    vid_fragments = filter_segment(vid_fragments, segment)
     run_video(folder, vid_basename, vid_fragments, seed=seed,
               engine=engine)
 
@@ -47,10 +63,12 @@ def run_all(folder, seed: int | None, engine: str):
     build_final(folder, img_basename)
 
 
-def run_single(folder, mode: str, seed: int | None, engine: str):
+def run_single(folder, mode: str, seed: int | None, engine: str,
+               segment: int | None = None):
     """Один режим image|video: проверка нумерации и запуск."""
 
     basename, fragments = discover_fragments(folder, mode)
+    fragments = filter_segment(fragments, segment)
 
     numbers = sorted(fragments)
 
@@ -103,6 +121,15 @@ def main():
         "разделам Edit/Images в *-prompt-image.md; первое изображение "
         "— чёрная заглушка renderlib/black.png, запускается отдельно; "
         "активен, если есть картинка первого персонажа).",
+    )
+
+    parser.add_argument(
+        "--segment",
+        type=int,
+        default=None,
+        help="Номер сегмента для генерации (необязательно). Если задан, "
+        "генерируется только этот сегмент. Имеет значение только в "
+        "режимах all, image и video.",
     )
 
     parser.add_argument(
@@ -161,9 +188,14 @@ def main():
         return
 
     if args.mode == "all":
-        run_all(folder, seed=args.seed, engine=args.engine)
+        run_all(folder, seed=args.seed, engine=args.engine,
+                segment=args.segment)
+    elif args.mode in ("image", "video"):
+        run_single(folder, args.mode, seed=args.seed, engine=args.engine,
+                   segment=args.segment)
     else:
-        run_single(folder, args.mode, seed=args.seed, engine=args.engine)
+        # Режимы final/slideshow/character/edit обрабатываются выше.
+        parser.error("Недостижимый режим")
 
 
 if __name__ == "__main__":

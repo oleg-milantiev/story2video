@@ -1,11 +1,11 @@
 #!/bin/sh
-# Сборка образа сегментации (тег из docker-compose.yml: prompt).
+# Сборка образа s2v-app (тег из docker-compose.yml: core/prompt/render/tui).
 # Опции:
 #   --push  после успешного билда выполнить docker push образа
 set -e
 cd "$(dirname "$0")"
 
-TAG="olegmilantiev/s2v-prompt:latest"
+TAG="olegmilantiev/s2v-app:latest"
 
 PUSH=0
 ARGS=""

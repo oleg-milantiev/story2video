@@ -1,11 +1,17 @@
 # Music2Video — pipeline генерации видео с учётом музыкальной схемы
 
-Конвейер состоит из четырёх шагов, каждый запускается в своём Docker-контейнере:
+Конвейер состоит из шагов: music/voice запускаются отдельными
+Docker-контейнерами, остальные — локально внутри контейнера `app`
+(точка входа — core; команды идут через `docker exec -it app python ...`;
+перед запуском контейнер должен быть поднят: `docker compose up -d app`):
 
 0. **music** — анализ структуры входного mp3, демикс (выделение голоса и инструментов)
 1. **voice** — транскрипция аудиофайла голоса в текст с таймкодами
-2. **prompt** — разбиение транскрипции на видеосцены с промптами для генерации
-3. **render** — генерация изображений и видео через ComfyUI
+2. **plan** — план границ сегментов (`*-NNN-segment.md` + общий обзор)
+3. **segwav** — сегментация mp3 на wav-фрагменты (для pika-референсов)
+4. **characters** — описания персонажей (необязательно)
+5. **visualize** — промпты сцен для генерации изображения и видео
+6. **render** — генерация изображений и видео через ComfyUI
 
 Все шаги работают с проектами в директории `projects/`:
 
@@ -22,7 +28,7 @@
 ## Build
 
 ```bash
-docker compose build
+./docker/build.sh app music voice
 ```
 
 ---
@@ -94,8 +100,20 @@ docker compose run --rm music python /app/app/segmentation.py borzov
 `# Стилизация ролика` (между voice.md и заданием визуализации). Без
 `--style` раздел не добавляется.
 
+Промпт-шаги разделены на отдельные скрипты — их можно запускать по частям:
+
 ```bash
-./02_prompt.sh borzov
+# План границ сегментов (plan_music.py)
+./02_plan.sh borzov
+
+# Сегментация mp3 (segmentation.py, контейнер music)
+./03_segwav.sh borzov
+
+# Персонажи (characters.py, необязательно)
+./04_characters.sh borzov
+
+# Промпты сцен (visualize.py; можно --segment N и --style файл.md)
+./05_visualize.sh borzov
 ```
 
 ### Персонажи (необязательно, но полезно для консистентности)
@@ -111,7 +129,7 @@ docker compose run --rm music python /app/app/segmentation.py borzov
 начальный кадр, close look и виды сбоку/сзади.
 
 ```bash
-docker compose run --rm prompt python /app/characters.py /projects/borzov
+./04_characters.sh borzov # или: docker exec -it app python /app/prompt/characters.py /projects/borzov
 ```
 
 ---
@@ -122,7 +140,7 @@ docker compose run --rm prompt python /app/characters.py /projects/borzov
 **Выход:** `.png`, `.mp4` файлы + `borzov-001.png`, `borzov-001.mp4` и др.
 
 ```bash
-./03_render.sh borzov
+./06_render.sh borzov
 ```
 
 ### Режимы
@@ -140,19 +158,19 @@ docker compose run --rm prompt python /app/characters.py /projects/borzov
 
 ```bash
 # Все генерации (по умолчанию)
-./03_render.sh borzov
+./06_render.sh borzov
 
 # Только изображения
-./03_render.sh borzov --mode image
+./06_render.sh borzov --mode image
 
 # Только видео
-./03_render.sh borzov --mode video
+./06_render.sh borzov --mode video
 
 # Только черновик
-./03_render.sh borzov --mode final
+./06_render.sh borzov --mode final
 
 # Изображения персонажей (начальный кадр + close look + виды)
-./03_render.sh borzov --mode character
+./06_render.sh borzov --mode character
 ```
 
 ### Seed
@@ -161,8 +179,8 @@ docker compose run --rm prompt python /app/characters.py /projects/borzov
 (в режимах `image` и `video`, а также в `all`):
 
 ```bash
-./03_render.sh borzov --mode image --seed 42
-./03_render.sh borzov --mode video --seed 42
+./06_render.sh borzov --mode image --seed 42
+./06_render.sh borzov --mode video --seed 42
 ```
 
 Без `--seed` используется случайный seed на каждый фрагмент.
@@ -178,9 +196,18 @@ docker compose run --rm prompt python /app/characters.py /projects/borzov
 # 1. Транскрибируем аудио
 ./01_voice.sh borzov
 
-# 2. Разбиваем на сцены
-./02_prompt.sh borzov
+# 2. План границ сегментов
+./02_plan.sh borzov
 
-# 3. Генерируем (по умолчанию: image + video + final)
-./03_render.sh borzov
+# 3. Сегментация mp3 (wav-фрагменты для pika)
+./03_segwav.sh borzov
+
+# 4. (Необязательно) Персонажи
+./04_characters.sh borzov
+
+# 5. Промпты сцен
+./05_visualize.sh borzov
+
+# 6. Генерируем (по умолчанию: image + video + final)
+./06_render.sh borzov
 ```

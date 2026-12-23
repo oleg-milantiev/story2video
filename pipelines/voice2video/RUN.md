@@ -1,10 +1,14 @@
 # Story2Video — базовый pipeline
 
-Конвейер состоит из трёх шагов, каждый запускается в своём Docker-контейнере:
+Конвейер состоит из шагов: voice запускается отдельным
+Docker-контейнером, остальные — локально внутри контейнера `app`
+(точка входа — core; команды идут через `docker exec -it app python ...`;
+перед запуском контейнер должен быть поднят: `docker compose up -d app`):
 
 1. **voice** — транскрипция аудиофайла в текст с таймкодами
-2. **prompt** — разбиение транскрипции на видеосцены с промптами для генерации
-3. **render** — генерация изображений и видео через ComfyUI
+2. **plan** — план границ сегментов (`*-NNN-segment.md` + общий обзор)
+3. **visualize** — промпты сцен для генерации изображения и видео
+4. **render** — генерация изображений и видео через ComfyUI
 
 Все шаги работают с проектами в директории `projects/`:
 
@@ -21,7 +25,7 @@
 ## Build
 
 ```bash
-docker compose build
+./docker/build.sh app voice
 ```
 
 ---
@@ -68,8 +72,14 @@ OPENAI_MODEL=qwen4
 `# Стилизация ролика` (между voice.md и заданием визуализации). Без
 `--style` раздел не добавляется.
 
+Промпт-шаги разделены на отдельные скрипты — их можно запускать по частям:
+
 ```bash
-./02_prompt.sh borzov
+# План границ сегментов (plan_voice.py)
+./02_plan.sh borzov
+
+# Промпты сцен (visualize.py; можно --segment N и --style файл.md)
+./03_visualize.sh borzov
 ```
 
 ---
@@ -80,7 +90,7 @@ OPENAI_MODEL=qwen4
 **Выход:** `.png`, `.mp4` файлы + `borzov-001.png`, `borzov-001.mp4` и др.
 
 ```bash
-./03_render.sh borzov
+./04_render.sh borzov
 ```
 
 ### Режимы
@@ -96,16 +106,16 @@ OPENAI_MODEL=qwen4
 
 ```bash
 # Все генерации (по умолчанию)
-./03_render.sh borzov
+./04_render.sh borzov
 
 # Только изображения
-./03_render.sh borzov --mode image
+./04_render.sh borzov --mode image
 
 # Только видео
-./03_render.sh borzov --mode video
+./04_render.sh borzov --mode video
 
 # Только черновик
-./03_render.sh borzov --mode final
+./04_render.sh borzov --mode final
 ```
 
 ### Seed
@@ -114,8 +124,8 @@ OPENAI_MODEL=qwen4
 (в режимах `image` и `video`, а также в `all`):
 
 ```bash
-./03_render.sh borzov --mode image --seed 42
-./03_render.sh borzov --mode video --seed 42
+./04_render.sh borzov --mode image --seed 42
+./04_render.sh borzov --mode video --seed 42
 ```
 
 Без `--seed` используется случайный seed на каждый фрагмент.
@@ -125,15 +135,15 @@ OPENAI_MODEL=qwen4
 ## Полный flow
 
 ```bash
-# 0. (Необязательно) Сегментация музыки
-./00_music.sh borzov
-
 # 1. Транскрибируем аудио
 ./01_voice.sh borzov
 
-# 2. Разбиваем на сцены
-./02_prompt.sh borzov
+# 2. План границ сегментов
+./02_plan.sh borzov
 
-# 3. Генерируем (по умолчанию: image + video + final)
-./03_render.sh borzov
+# 3. Промпты сцен
+./03_visualize.sh borzov
+
+# 4. Генерируем (по умолчанию: image + video + final)
+./04_render.sh borzov
 ```

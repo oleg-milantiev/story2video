@@ -9,7 +9,7 @@
 - project.py  — анализ состояния проекта, строки таблицы, кнопки;
 - services.py — статус внешних сервисов (LLM / Comfy);
 - actions.py  — реестр обработчиков действий (команды запуска);
-- processes.py— реестр запущенных docker compose процессов.
+- processes.py — реестр запущенных процессов (локальные и docker compose).
 """
 
 import asyncio
@@ -245,7 +245,7 @@ class TuiApp(App):
                 break
 
     def refresh_processes(self) -> None:
-        """Отрисовать панель запущенных docker compose процессов."""
+        """Отрисовать панель запущенных процессов."""
         processes: ListView = self.query_one("#processes", ListView)
         processes.clear()
         infos = self._procs.sorted_newest_first()

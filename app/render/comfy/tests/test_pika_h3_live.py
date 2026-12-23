@@ -9,7 +9,7 @@
 Если сервер или ассеты недоступны — тесты пропускаются (skip).
 
 Запуск:
-    cd docker/render
+    cd app/render
     python3 -m pytest comfy/tests/test_pika_h3_live.py -v -s
 
 Результаты (mp4) сохраняются в каталог из ``PIKA_TEST_OUT``
