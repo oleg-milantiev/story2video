@@ -95,10 +95,10 @@ OPENAI_MODEL=qwen4
 docker compose run --rm music python /app/app/segmentation.py borzov
 ```
 
-Необязательная стилизация: `visualize.py` принимает `--style <файл.md>` —
-содержимое файла добавляется в системный промпт раздела
-`# Стилизация ролика` (между voice.md и заданием визуализации). Без
-`--style` раздел не добавляется.
+Необязательная стилизация: `visualize.py` автоматически ищет файл
+`{basename}-style.md` в папке проекта; его содержимое добавляется в
+системный промпт раздела `# Стилизация ролика` (между voice.md и
+заданием визуализации). Без файла раздела нет.
 
 Промпт-шаги разделены на отдельные скрипты — их можно запускать по частям:
 
@@ -112,7 +112,7 @@ docker compose run --rm music python /app/app/segmentation.py borzov
 # Персонажи (characters.py, необязательно)
 ./04_characters.sh borzov
 
-# Промпты сцен (visualize.py; можно --segment N и --style файл.md)
+# Промпты сцен (visualize.py; можно --segment N; файл стиля подхватывается сам)
 ./05_visualize.sh borzov
 ```
 

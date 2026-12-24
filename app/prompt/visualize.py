@@ -13,8 +13,8 @@
 
 Требует системный промпт, подготовленный
 app/prompt/plan_music.py или app/prompt/plan_voice.py
-(к нему приклеивается voice.md). Необязательный --style — файл
-стилизации: его содержимое добавляется в системный промпт разделом
+(к нему приклеивается voice.md). Файл стилизации {basename}-style.md
+(если есть в папке проекта) добавляется в системный промпт разделом
 «# Стилизация ролика» (между voice.md и VISUALIZE_TASK). Необязательный
 --segment N — обрабатывается только сегмент с этим номером.
 """
@@ -554,14 +554,6 @@ def main():
         help="Файл системного промпта (.md).",
     )
     parser.add_argument(
-        "--style", "-s", type=Path,
-        help=(
-            "Файл стилизации ролика (.md). Если задан, в системный промпт "
-            "добавляется раздел «# Стилизация ролика» (между системным "
-            "промптом и заданием визуализации)."
-        ),
-    )
-    parser.add_argument(
         "--voice", type=Path,
         help="Файл озвучки voice.md (по умолчанию {folder}/{basename}-voice.md).",
     )
@@ -591,14 +583,13 @@ def main():
     if not prompt_path.is_file():
         parser.error(f"Файл не найден: {prompt_path}")
 
-    style_md = ""
-    if args.style:
-        style_path = args.style.resolve()
-        if not style_path.is_file():
-            parser.error(f"Файл не найден: {style_path}")
-        style_md = style_path.read_text(encoding="utf-8").strip()
-
     basename, segments, overview_md = discover_segments(folder)
+
+    # Файл стилизации ищется автоматически: {folder}/{basename}-style.md.
+    style_md = ""
+    style_path = folder / f"{basename}-style.md"
+    if style_path.is_file():
+        style_md = style_path.read_text(encoding="utf-8").strip()
 
     # --segment: оставляем в списке только выбранный сегмент (контекст
     # соседних и обзор 000 при этом не меняются — запрос получает
@@ -629,7 +620,7 @@ def main():
     if voice_md:
         system_prompt = f"{system_prompt}\n\n{voice_md}"
     # Раздел стилизации — между системным промптом (+voice.md) и задачей
-    # визуализации; добавляется только если --style задан и файл не пуст.
+    # визуализации; добавляется только если файл стиля есть и не пуст.
     if style_md:
         system_prompt = f"{system_prompt}\n\n# Стилизация ролика\n\n{style_md}"
     # Описания персонажей (файлы *-character-N.md целиком) — между

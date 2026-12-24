@@ -275,7 +275,7 @@ SQLite целиком (см. §3), поэтому endpoint работает и �
 | `segment` | локально | если есть `struct`: `python /app/prompt/plan_music.py /projects/{n}/music/struct/{n}.json -o /projects/{n}/{n}-prompt.md --voice /projects/{n}/{n}-voice.md`; иначе `python /app/prompt/plan_voice.py /projects/{n}/{n}-voice.md -o /projects/{n}/{n}-prompt.md` | — | `voice` |
 | `segwav` | docker (`music`) | `docker compose run --rm music python /app/app/segmentation.py {n}` | — | `seg_count>0` |
 | `characters` | локально | `python /app/prompt/characters.py /projects/{n}` | — | `overview` |
-| `prompts` | локально | `python /app/prompt/visualize.py /projects/{n} --prompt /projects/{n}/{n}-prompt.md` + при наличии `{n}-style.md` — `--style /projects/{n}/{n}-style.md` + при заданном `segment` — `--segment {segment}` | `style` (текст), `segment` (int) | `prompt`, `overview`, `seg_count>0` |
+| `prompts` | локально | `python /app/prompt/visualize.py /projects/{n} --prompt /projects/{n}/{n}-prompt.md` + при заданном `segment` — `--segment {segment}` (файл `{n}-style.md` visualize.py подхватывает сам) | `style` (текст), `segment` (int) | `prompt`, `overview`, `seg_count>0` |
 | `render` | локально | `python /app/render/render.py /projects/{n}` + `--mode {mode}` + `--engine {engine}` + `--seed {seed}` + при заданном `segment` — `--segment {segment}` (только переданные опции) | `mode` (`all\|image\|video\|final\|slideshow\|character`), `engine` (`ltx\|pika`), `seed` (int), `segment` (int) | `seg_count>0`, `missing_prompts==0` |
 | `assemble` | локально | `python /app/render/render.py /projects/{n} --mode final` | — | `audio`, `seg_count>0`, `missing_render==0` |
 
@@ -284,9 +284,10 @@ SQLite целиком (см. §3), поэтому endpoint работает и �
 - `style` для `prompts` — единственная опция, которая является не
   флагом, а содержимым: клиент шлёт `{"project": ..., "action":
   "prompts", "options": {"style": "текст..."}}`; ядро записывает
-  `projects/{n}/{n}-style.md` (пустая строка — удаляет файл) и
-  подставляет `--style` по факту наличия файла. Артефакт-файл —
-  единственный источник истины (см. AGENTS.md).
+  `projects/{n}/{n}-style.md` (пустая строка — удаляет файл).
+  `visualize.py` ищет файл стиля сам по месту лежания проекта —
+  никакого флага не нужно. Артефакт-файл — единственный источник
+  истины (см. AGENTS.md).
 - Движок по умолчанию для `render` — как сейчас в
   `pipelines/music2video/06_render.sh`: `--engine=pika`; если клиент
   передал `engine`, его флаг идёт последним и перетирает дефолт
