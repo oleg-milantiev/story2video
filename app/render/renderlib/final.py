@@ -131,7 +131,7 @@ def build_final(folder: Path, basename: str):
             str(out),
         ]
 
-        print(f"  [{i}/{len(mp4_files)}] {mp4_path.name} (video)")
+        print(f"  [{i + 1}/{len(mp4_files)}] {mp4_path.name} (video)")
         subprocess.run(cmd, check=True, capture_output=True, text=True)
 
         video_segments.append(out)
