@@ -19,13 +19,15 @@ VIDEO_ENGINES = ("ltx", "pika")
 
 # Дополнение к видео-промпту для Pika H3: статическая часть о том,
 # что кадр — первый; аудио-часть добавляется динамически, если
-# сегментный wav найден на диске.
+# сегментный wav найден на диске. Референсы адресуются по имени
+# (@Image1 / @Audio1) — иначе модель не понимает, о каком изображении
+# и звуке речь.
 PIKA_PROMPT_FIRST_FRAME = (
-    "The provided image is the first frame of this shot: the video must "
+    "The image @Image1 is the first frame of this shot: the video must "
     "begin exactly from this frame and continue its motion naturally."
 )
 PIKA_PROMPT_AUDIO = (
-    " The provided audio clip is a segment of the soundtrack for this "
+    " The audio @Audio1 is a segment of the soundtrack for this "
     "part of the music video: use it as an audio reference and match the "
     "rhythm, energy and mood of the scene to the music, letting the pace "
     "of movement and the dynamics of the shot follow it."
