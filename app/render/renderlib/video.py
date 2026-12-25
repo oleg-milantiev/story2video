@@ -6,6 +6,7 @@ from comfy import (
     PikaH3Ref2VAAdapter,
 )
 
+from .control import get_controller
 from .fragments import read_prompt, read_timing
 from .media import probe_audio
 
@@ -102,7 +103,15 @@ def run_video(folder, basename: str, fragments: dict,
         generated = 0
         skipped = 0
 
+        controller = get_controller()
+
         for idx, number in enumerate(numbers):
+            # Кооперативная остановка по клавише q: текущий сегмент
+            # уже дорендерен, прерываемся перед следующим.
+            if controller.stop_requested:
+                print("\n[q] Выход: остановка по запросу")
+                break
+
             video_path = folder / f"{basename}-{number:03d}.mp4"
 
             # Пропускаем уже готовые видеофрагменты — это позволяет

@@ -14,6 +14,7 @@ if str(_PKG) not in sys.path:
     sys.path.insert(0, str(_PKG))
 
 from renderlib.character import run_character
+from renderlib.control import get_controller
 from renderlib.final import build_final
 from renderlib.edit import run_edit
 from renderlib.fragments import discover_characters, discover_fragments
@@ -53,11 +54,20 @@ def run_all(folder, seed: int | None, engine: str, segment: int | None = None):
     img_fragments = filter_segment(img_fragments, segment)
     run_image(folder, img_basename, img_fragments, seed=seed)
 
+    controller = get_controller()
+    if controller.stop_requested:
+        print("\n[q] Выход: пропущены видео и монтаж")
+        return
+
     # Video-фрагменты
     vid_basename, vid_fragments = discover_fragments(folder, "video")
     vid_fragments = filter_segment(vid_fragments, segment)
     run_video(folder, vid_basename, vid_fragments, seed=seed,
               engine=engine)
+
+    if controller.stop_requested:
+        print("\n[q] Выход: пропущен монтаж")
+        return
 
     # Final-монтаж
     build_final(folder, img_basename)
@@ -148,6 +158,10 @@ def main():
     )
 
     args = parser.parse_args()
+
+    # Слушаем stdin на клавишу q (выход после текущего сегмента);
+    # если stdin недоступен — кнопка просто отключается.
+    get_controller().start()
 
     folder = args.folder.resolve()
 

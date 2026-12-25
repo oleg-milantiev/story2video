@@ -2,7 +2,7 @@
 # Рендеринг: render.py по папке проекта.
 #
 # Передаёт все аргументы в render.py:
-#   ./06_render.sh <проект> [--mode all|image|video|final|slideshow|character]
+#   ./07_render.sh <проект> [--mode all|image|video|final|slideshow|character]
 #                  [--engine ltx|pika] [--seed N] [--segment N]
 #
 # Движок генерации видео по умолчанию — pika (Pika H3 ref2va):
@@ -12,7 +12,7 @@
 # перетирает наш).
 
 if [ -z "$1" ]; then
-  echo "Использование: ./06_render.sh <проект> [аргументы render.py]" >&2
+  echo "Использование: ./07_render.sh <проект> [аргументы render.py]" >&2
   exit 1
 fi
 

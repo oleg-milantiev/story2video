@@ -114,6 +114,9 @@ docker compose run --rm music python /app/app/segmentation.py borzov
 
 # Промпты сцен (visualize.py; можно --segment N; файл стиля подхватывается сам)
 ./05_visualize.sh borzov
+
+# Review промптов со знанием всего клипа (review.py; можно --segment N)
+./06_review.sh borzov
 ```
 
 ### Персонажи (необязательно, но полезно для консистентности)
@@ -132,6 +135,25 @@ docker compose run --rm music python /app/app/segmentation.py borzov
 ./04_characters.sh borzov # или: docker exec -it app python /app/prompt/characters.py /projects/borzov
 ```
 
+### Review промптов (необязательно, но полезно для консистентности клипа)
+
+`review.py` проходит по всем сегментам и перерабатывает каждый
+`*-NNN-prompt-image.md` / `*-NNN-prompt-video.md` со знанием всего
+клипа: в системном промпте — полное текущее состояние проекта
+(обзор, voice.md, стилизация, персонажи, все segment.md и все уже
+готовые image/video-промпты). Используется тот же инструмент
+`fragment`, что и при создании. После каждой правки файлы записываются
+на диск, а система промпт пересобирается из обновлённых файлов —
+следующий сегмент видит уже исправленное состояние. Строго один
+проход; для второго перезапустите скрипт. Сцена без противоречий
+остаётся без изменений (идемпотентность). Перед запуском все
+image/video.md копируются в папку `{проект}/review-{NN}` — бэкап
+до правок.
+
+```bash
+./06_review.sh borzov # или: docker exec -it app python /app/prompt/review.py /projects/borzov --prompt /projects/borzov/borzov-prompt.md
+```
+
 ---
 
 ## Шаг 3 — render.py: генерация изображений и видео
@@ -140,7 +162,7 @@ docker compose run --rm music python /app/app/segmentation.py borzov
 **Выход:** `.png`, `.mp4` файлы + `borzov-001.png`, `borzov-001.mp4` и др.
 
 ```bash
-./06_render.sh borzov
+./07_render.sh borzov
 ```
 
 ### Режимы
@@ -158,19 +180,19 @@ docker compose run --rm music python /app/app/segmentation.py borzov
 
 ```bash
 # Все генерации (по умолчанию)
-./06_render.sh borzov
+./07_render.sh borzov
 
 # Только изображения
-./06_render.sh borzov --mode image
+./07_render.sh borzov --mode image
 
 # Только видео
-./06_render.sh borzov --mode video
+./07_render.sh borzov --mode video
 
 # Только черновик
-./06_render.sh borzov --mode final
+./07_render.sh borzov --mode final
 
 # Изображения персонажей (начальный кадр + close look + виды)
-./06_render.sh borzov --mode character
+./07_render.sh borzov --mode character
 ```
 
 ### Seed
@@ -179,8 +201,8 @@ docker compose run --rm music python /app/app/segmentation.py borzov
 (в режимах `image` и `video`, а также в `all`):
 
 ```bash
-./06_render.sh borzov --mode image --seed 42
-./06_render.sh borzov --mode video --seed 42
+./07_render.sh borzov --mode image --seed 42
+./07_render.sh borzov --mode video --seed 42
 ```
 
 Без `--seed` используется случайный seed на каждый фрагмент.
@@ -208,6 +230,9 @@ docker compose run --rm music python /app/app/segmentation.py borzov
 # 5. Промпты сцен
 ./05_visualize.sh borzov
 
-# 6. Генерируем (по умолчанию: image + video + final)
-./06_render.sh borzov
+# 6. (Необязательно) Review промптов со знанием всего клипа
+./06_review.sh borzov
+
+# 7. Генерируем (по умолчанию: image + video + final)
+./07_render.sh borzov
 ```

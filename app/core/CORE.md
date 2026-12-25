@@ -289,7 +289,7 @@ SQLite целиком (см. §3), поэтому endpoint работает и �
   никакого флага не нужно. Артефакт-файл — единственный источник
   истины (см. AGENTS.md).
 - Движок по умолчанию для `render` — как сейчас в
-  `pipelines/music2video/06_render.sh`: `--engine=pika`; если клиент
+  `pipelines/music2video/07_render.sh`: `--engine=pika`; если клиент
   передал `engine`, его флаг идёт последним и перетирает дефолт
   (argparse берёт последнее значение).
 - `segment` — необязательная опция `prompts` и `render`. Значение

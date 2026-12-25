@@ -2,6 +2,7 @@
 
 from comfy import ComfyClient, QwenT2IAdapter
 
+from .control import get_controller
 from .fragments import read_prompt
 
 
@@ -18,7 +19,15 @@ def run_image(folder, basename: str, fragments: dict, seed: int | None = None):
         generated = 0
         skipped = 0
 
+        controller = get_controller()
+
         for number in sorted(fragments):
+            # Кооперативная остановка по клавише q: текущий сегмент
+            # уже дорендерен, прерываемся перед следующим.
+            if controller.stop_requested:
+                print("\n[q] Выход: остановка по запросу")
+                break
+
             md_path = fragments[number]
             image_name = f"{basename}-{number:03d}.png"
 
